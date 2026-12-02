@@ -6,6 +6,6 @@
     {"name": "Vaccination", "price": 1200, "active": true},
     {"name": "Dental cleaning", "price": 3500, "active": true},
     {"name": "Orthopaedic surgery", "price": 120000, "active": true},
-    {"name": "Grooming", "price": 900, "active": false}
+    {"name": "Grooming", "price": 900, "active": "false"}
   ]
 }
