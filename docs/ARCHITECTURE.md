@@ -26,6 +26,8 @@ For current status see [STATE.md](STATE.md); for working rules see [AGENTS.md](.
 
 **One agent.** Not a planner plus a coder plus a tester. The brief asked for one, and one
 is also the honest unit of evaluation: if it fails, the failure has one address.
+`fix_agent` stays that way. The multi-agent version, `dev_team`, reuses the same tools and
+guardrails and is described in [section 8](#8-the-multi-agent-team-dev_team).
 
 **Two processes, one repo.** The container edits a *separate clone* at
 `poc/workspace/agentic-ai-sdlc/`, not the working tree you have open. The agent cannot
@@ -63,7 +65,11 @@ The model chooses *what* to do. It cannot widen *what is possible*. Five limits,
    The root config sets `poc/sample_site/`, so the agent can read this whole repo and change
    almost none of it.
 3. **Protected paths.** `.agent.json` itself, the sandbox's `tests/`, `.github/`, `.git/`.
-   `.git/` is appended in code regardless of config.
+   `.git/` is `HARD_PROTECTED` in code, regardless of config, and nothing can relax it.
+   **Creatable paths** are the one exception for the rest: `create_file` may add a *new*
+   file matching a `creatable_paths` glob inside a protected folder, so a feature can add
+   tests, while `edit_file` still refuses every existing test. Globs are anchored and `*`
+   does not cross a `/`. A file that already exists is never covered.
 4. **Exact, unique edits.** `old_text` must appear exactly once. A model quoting from memory
    is refused rather than guessed at, and an ambiguous anchor cannot silently hit the wrong
    line.
@@ -96,12 +102,16 @@ The tools know nothing about any language. Each target repo carries:
 
 ```json
 {
-  "test_command": ["python", "-m", "unittest", "discover", "-s", "poc/sample_site/tests", "-q"],
+  "test_command": ["python", "poc/sample_site/run_checks.py"],
   "editable_paths": ["poc/sample_site/"],
-  "protected_paths": [".agent.json", "poc/sample_site/.agent.json",
-                      "poc/sample_site/tests/", ".github/", ".git/"]
+  "protected_paths": [".agent.json", "poc/sample_site/.agent.json", "poc/sample_site/tests/",
+                      "poc/sample_site/run_checks.py", ".github/", ".git/"],
+  "creatable_paths": ["poc/sample_site/tests/test_*.py"]
 }
 ```
+
+`creatable_paths` is optional. The pattern names the test-file convention, so that
+framework knowledge lives in the target repo's config and not in the tools.
 
 For Java that becomes `["./mvnw", "-q", "test"]`; for Node, `["npm", "test"]`. The agent
 code does not change. This is the whole claim to being language-agnostic, and it is the
@@ -151,6 +161,10 @@ poc/
   fix_agent/agent.py     the ADK agent: model, instruction, tool list, human gate
   fix_agent/tools.py     the 9 tools and every guardrail. Stdlib only
   fix_agent/.env         settings — the only file compose reads (git-ignored)
+  fix_agent_flash/       the same agent on gemini-3.5-flash, for comparison
+  dev_team/agent.py      the multi-agent team: six agents, the spine, resumable App
+  dev_team/prompts.py    the six instructions
+  dev_team/review_tools.py  approve / request changes, and the "no PR without approval" rule
   tests/                 guardrail tests: try the attack, assert the refusal
   sample_site/           practice target: HTML, CSS, its own tests
   notebooks/             the same demonstration in Google Colab
@@ -171,10 +185,79 @@ prototype/               PARKED: the Requirements Agent
 
 | Not built | Why not |
 |---|---|
-| A second agent (testing, requirements, review) | The brief asks for one. Testing is a *tool* this agent calls |
 | Vector store / RAG | Keyword search has not failed yet |
 | Merge capability | A human merges. There is no code path to merge, by design |
 | Jira in the Fix Agent loop | Explicitly out of scope for the POC |
-| A planner or workflow engine | The instruction's numbered steps are the plan |
+| An LLM that chooses the order of agents | The order and retry cap are code (section 8). A model deciding them could not be audited or capped |
 
 Each is reasonable to add once something needs it. Adding them now would be guessing.
+A multi-agent team was on this list; it is now built as `dev_team` (section 8), with
+`fix_agent` kept as the single-agent baseline.
+
+---
+
+## 8. The multi-agent team (`dev_team`)
+
+```
+  Developer task
+        │
+        ▼
+  SequentialAgent "dev_team"  (order fixed in code)
+   1. orchestrator    plan + create_branch                  → state "plan"
+   2. code_analysis   root causes, baseline tests, read-only → state "analysis"
+   3. LoopAgent "build_and_verify", at most 2 rounds
+        coding        implements                     (flash-lite) → state "implementation"
+        testing       runs suite, adds NEW tests only            → state "test_report"
+        code_review   approves (ends loop) or sends back         → state "review"
+   4. reporter        commit_and_open_pr  [HUMAN GATE]
+        │
+        ▼
+  Pull request → a human reviews and merges
+```
+
+**Same tools, divided.** Every agent uses the guarded tools in `poc/fix_agent/tools.py`.
+What each agent can do is set by the tools it is constructed with:
+
+| Agent | read | `edit_file` | `create_file` | `run_tests` | `show_changes` | `create_branch` | `commit_and_open_pr` |
+|---|---|---|---|---|---|---|---|
+| orchestrator | ✅ | — | — | — | — | ✅ | — |
+| code_analysis | ✅ | — | — | ✅ | — | — | — |
+| coding | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
+| testing | ✅ | — | ✅ new files only | ✅ | — | — | — |
+| code_review | ✅ | — | — | ✅ | ✅ | — | — |
+| reporter | — | — | — | — | ✅ | — | ✅ gated |
+
+So whoever writes code never approves it, the Testing agent cannot weaken an existing test,
+and only the Reporter can reach GitHub.
+
+**Two more rules, in code** (`poc/dev_team/review_tools.py`):
+
+- `approve_changes` re-runs the test suite and refuses to approve while it fails.
+- A `before_tool_callback` on the Reporter blocks `commit_and_open_pr` unless the Code
+  Review agent approved in this run. The human gate still applies on top.
+
+**Shared state.** Each agent writes its handover with `output_key`; later agents read it
+through template variables in their instructions (`{plan}`, `{review?}` and so on).
+
+**Why resumability is on.** `dev_team` exposes an ADK `App` with
+`ResumabilityConfig(is_resumable=True)`. Without it, answering the human gate would start
+the whole sequence again from the Orchestrator. With it, the approval resumes at the
+Reporter. This was checked with a throwaway spike before the team was built.
+
+**`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of the graph
+`Workflow` API. They still work in the pinned version, which is why they were chosen for
+the MVP. Moving to `Workflow` is planned, not urgent: `Workflow` cannot yet sit under an
+`LlmAgent`, and the confirmation and resume behaviour would need re-checking.
+
+**Why not wrap the specialists as tools (`AgentTool`)?** Its nested session is thrown away,
+so a tool that needs human confirmation can never resume inside it. Sub-agents can.
+
+**Models.** The Coding agent runs on `DEV_MODEL` (default `gemini-3.5-flash-lite`), the rest
+on `TEAM_MODEL` (default `gemini-3.5-flash`), from `fix_agent/.env`.
+
+**Model calls retry.** Vertex AI sometimes refuses a call with `429 RESOURCE_EXHAUSTED`
+when shared capacity is busy. Without retry options the client makes exactly one attempt,
+so one refusal ends the whole run. Every `dev_team` model therefore retries up to 4 times
+(`attempts=5`, which counts the first call), waiting about 2, 4, 8 and 16 seconds, and only
+for transient codes: 408, 429, 500, 502, 503, 504. A 400 or 403 fails at once. Retries
+cover short blips; for guaranteed capacity Vertex AI offers Provisioned Throughput.

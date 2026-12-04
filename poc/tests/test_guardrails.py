@@ -38,7 +38,8 @@ def load_tools():
 AGENT_CONFIG = """{
   "test_command": ["python", "-c", "open('ran.txt', 'w').write('yes')"],
   "editable_paths": ["src/"],
-  "protected_paths": [".agent.json", "src/tests/"]
+  "protected_paths": [".agent.json", "src/tests/"],
+  "creatable_paths": ["src/tests/test_*.py"]
 }
 """
 
@@ -166,8 +167,10 @@ class ProtectedPaths(GuardrailTest):
         self.assertRefused(
             self.tools.edit_file("src/tests/test_page.py", "# the required behaviour", "# deleted"), "protected")
 
-    def test_cannot_create_a_file_inside_tests(self):
+    def test_cannot_create_a_file_inside_tests_without_creatable_paths(self):
+        """With no creatable_paths, a protected folder refuses new files too."""
         self.on_agent_branch()
+        self.drop_the_allow_list()
         self.assertRefused(self.tools.create_file("src/tests/test_extra.py", "pass"), "protected")
 
     def test_cannot_rewrite_its_own_rules(self):
@@ -195,6 +198,62 @@ class ProtectedPaths(GuardrailTest):
         self.drop_the_allow_list()
         result = self.tools.create_file("src/tests-notes.md", "notes\n")
         self.assertEqual(result["status"], "success", result)
+
+
+class CreatablePaths(GuardrailTest):
+    """A feature may add NEW tests; it may never change the tests that already judge it.
+
+    The fixture allows creating src/tests/test_*.py while src/tests/ stays protected.
+    """
+
+    def write_config(self, config: str) -> None:
+        (self.repo / ".agent.json").write_text(config, encoding="utf-8")
+
+    def test_a_new_test_file_matching_the_glob_is_allowed(self):
+        self.on_agent_branch()
+        result = self.tools.create_file("src/tests/test_extra.py", "pass\n")
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual((self.repo / "src" / "tests" / "test_extra.py").read_text(encoding="utf-8"), "pass\n")
+
+    def test_a_file_not_matching_the_glob_is_still_protected(self):
+        """A conftest.py or __init__.py can change how every other test runs."""
+        self.on_agent_branch()
+        self.assertRefused(self.tools.create_file("src/tests/conftest.py", "pass"), "protected")
+        self.assertRefused(self.tools.create_file("src/tests/__init__.py", ""), "protected")
+
+    def test_an_existing_test_cannot_be_overwritten(self):
+        """creatable_paths only ever applies to files that do not exist yet."""
+        self.on_agent_branch()
+        self.assertRefused(self.tools.create_file("src/tests/test_page.py", "# gone"), "protected")
+        self.assertIn("required behaviour",
+                      (self.repo / "src" / "tests" / "test_page.py").read_text(encoding="utf-8"))
+
+    def test_an_existing_test_still_cannot_be_edited(self):
+        self.on_agent_branch()
+        self.assertRefused(
+            self.tools.edit_file("src/tests/test_page.py", "# the required behaviour", "# gone"), "protected")
+
+    def test_a_star_does_not_cross_a_folder(self):
+        self.on_agent_branch()
+        self.assertRefused(self.tools.create_file("src/tests/sub/test_x.py", "pass"), "protected")
+        self.assertFalse((self.repo / "src" / "tests" / "sub").exists())
+
+    def test_git_internals_cannot_be_created_even_if_config_allows_it(self):
+        """A new .git/hooks/pre-commit would be run by the agent's own commit."""
+        self.on_agent_branch()
+        self.write_config('{"test_command": ["python", "-c", "pass"],'
+                          ' "creatable_paths": [".git/hooks/*", "*", "*/*", "*/*/*"]}')
+        self.assertRefused(self.tools.create_file(".git/hooks/pre-commit", "#!/bin/sh\n"), "protected")
+        self.assertFalse((self.repo / ".git" / "hooks" / "pre-commit").exists())
+
+    def test_creatable_paths_do_not_widen_editable_paths(self):
+        self.on_agent_branch()
+        self.write_config('{"test_command": ["python", "-c", "pass"], "editable_paths": ["src/"],'
+                          ' "creatable_paths": ["docs/test_*.py"]}')
+        self.assertRefused(self.tools.create_file("docs/test_x.py", "pass"), "editable paths")
+
+    def test_creating_a_test_still_needs_an_agent_branch(self):
+        self.assertRefused(self.tools.create_file("src/tests/test_extra.py", "pass"), "create an agent/ branch")
 
 
 class BranchRequirement(GuardrailTest):
