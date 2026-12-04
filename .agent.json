@@ -1,5 +1,6 @@
 {
   "test_command": ["python", "poc/sample_site/run_checks.py"],
   "editable_paths": ["poc/sample_site/"],
-  "protected_paths": [".agent.json", "poc/sample_site/.agent.json", "poc/sample_site/tests/", "poc/sample_site/run_checks.py", ".github/", ".git/"]
+  "protected_paths": [".agent.json", "poc/sample_site/.agent.json", "poc/sample_site/tests/", "poc/sample_site/run_checks.py", ".github/", ".git/"],
+  "creatable_paths": ["poc/sample_site/tests/test_*.py"]
 }
