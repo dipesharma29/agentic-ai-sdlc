@@ -6,6 +6,51 @@ Ordered by what unblocks the most. Current status lives in [STATE.md](STATE.md).
 
 ---
 
+## 0. Saturday 5 December demo — 10:30 AM EST / 9:00 PM IST
+
+Promised: a multi-agent team. Also shown: the single-agent flow and the Flash Lite
+against Flash comparison (see STATE.md).
+
+**Get the branch onto `main` first.** `demo/services-page` holds the Services page, the
+planted Services bugs, `fix_agent_flash` and the `call_agent.py` changes. It is pushed but
+not merged.
+
+- [ ] Merge PR #2 (logo alt text), so the only planted failures are the Services ones.
+- [ ] Merge `demo/services-page`. `main` then has 7 failing sample-site tests on purpose;
+      CI stays green because it does not run that suite.
+- [ ] Pull into the agent's clone, and run `python poc/sample_site/run_checks.py` there:
+      expect `FAILED (failures=7)`.
+
+**Build the multi-agent team (ADK workflow agents)**
+
+- [ ] **Planner** (`gemini-3.5-flash`, read-only tools): turns the task into a short,
+      ordered list of subtasks and writes it to session state.
+- [ ] **Developer**: the existing Fix Agent tools and guardrails, working through the
+      subtasks one by one.
+- [ ] **Reviewer** (read-only tools plus `show_changes`): approves, or sends specific
+      changes back to the Developer. At most 2 rounds, using a `LoopAgent`.
+- [ ] Then the same human approval before `commit_and_open_pr`. Nothing about the
+      human gate changes.
+- [ ] Wire it as `SequentialAgent(planner, LoopAgent(developer, reviewer))` in a new
+      folder such as `poc/dev_team/`, so it appears in the ADK web dropdown next to
+      `fix_agent`.
+- [ ] **Decision needed: tests for a feature.** A feature needs new tests, but
+      `tests/` is protected. Proposed: allow *creating* new files under `tests/` and
+      keep *editing* existing ones blocked, so the agent cannot weaken a test to
+      pass. That is a guardrail change in `tools.py`, and it needs guardrail tests.
+- [ ] Demo feature: *"Make the contact form's email field required and only accept
+      valid email addresses"* (section 2 below). It is visible on the page, and no
+      test covers it yet.
+
+**Demo preparation**
+
+- [ ] Rehearse once end to end in ADK web, including the Reviewer sending work back.
+- [ ] Screen-record a good run as a fallback; live model output varies.
+- [ ] Reset between rehearsals: close the PR without merging, then in the agent's clone
+      `git checkout main; git reset --hard origin/main`, and delete the `agent/*` branch.
+
+---
+
 ## 1. Decide what the agent does about unrelated failures
 
 The first live run fixed a second, unasked-for bug, because its baseline already

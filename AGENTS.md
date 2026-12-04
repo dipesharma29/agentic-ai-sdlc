@@ -52,7 +52,7 @@ git clone https://github.com/dipesharma29/agentic-ai-sdlc.git poc\workspace\agen
 | Approve / reject | `python call_agent.py --approve <session_id>` |
 | Guardrail tests | `python -m unittest discover -s poc/tests -q` |
 | Lint | `ruff check .` |
-| Sample-site tests | `python -m unittest discover -s poc/sample_site/tests -q` |
+| Sample-site tests | `python poc/sample_site/run_checks.py` (builds the Services page, then runs every test) |
 | Reload after `.env` edits | `docker compose up -d --force-recreate` |
 
 The guardrail suite needs nothing installed — `tools.py` runs on the standard library

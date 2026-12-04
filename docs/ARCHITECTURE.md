@@ -96,10 +96,10 @@ The tools know nothing about any language. Each target repo carries:
 
 ```json
 {
-  "test_command": ["python", "-m", "unittest", "discover", "-s", "poc/sample_site/tests", "-q"],
+  "test_command": ["python", "poc/sample_site/run_checks.py"],
   "editable_paths": ["poc/sample_site/"],
-  "protected_paths": [".agent.json", "poc/sample_site/.agent.json",
-                      "poc/sample_site/tests/", ".github/", ".git/"]
+  "protected_paths": [".agent.json", "poc/sample_site/.agent.json", "poc/sample_site/tests/",
+                      "poc/sample_site/run_checks.py", ".github/", ".git/"]
 }
 ```
 
