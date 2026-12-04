@@ -4,15 +4,23 @@ Usage:
   python call_agent.py "The About link on the home page is broken. Fix it."
   python call_agent.py --approve <session_id>   # approve the pending commit/PR
   python call_agent.py --reject  <session_id>   # reject it
+
+Optional environment variables:
+  AGENT_APP  which agent to use (default fix_agent; e.g. fix_agent_flash)
+  AGENT_URL  where ADK is running (default http://localhost:8000)
 """
 
 import json
+import os
 import sys
 import urllib.request
 import uuid
 
-BASE = "http://localhost:8000"
-APP, USER = "fix_agent", "dipesh"
+BASE = os.getenv("AGENT_URL", "http://localhost:8000").rstrip("/")
+APP, USER = os.getenv("AGENT_APP", "fix_agent"), "dipesh"
+
+# Windows consoles default to cp1252, which cannot print characters such as the rupee sign.
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def post(path, body):
