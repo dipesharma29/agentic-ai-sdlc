@@ -5,6 +5,7 @@ Guardrails are enforced here in code, not in the prompt:
 - every path must stay inside the target repo;
 - if editable_paths is set, only files under those folders can be changed;
 - protected paths (tests, config, .git) can't be edited;
+- creatable_paths (globs) may allow a NEW file inside a protected folder, never .git/;
 - edits are exact find-and-replace (must match exactly once);
 - the only command that can run is the repo's test_command (no shell);
 - git work happens only on branches named agent/*; nothing is ever merged.
@@ -16,7 +17,7 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 # Default matches poc/docker-compose.yml and fix_agent/.env.example. A wrong path here
 # surfaces as "Target repo has no .agent.json" on the first tool call.
@@ -25,6 +26,9 @@ SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", "
 MAX_READ_LINES = 400
 TEST_TIMEOUT_SECONDS = int(os.getenv("TEST_TIMEOUT_SECONDS", "300"))
 BRANCH_PREFIX = "agent/"
+# Never writable, whatever .agent.json says. A new file under .git/hooks/ would be run
+# by the agent's own commit, so .git/ is kept out of reach of creatable_paths too.
+HARD_PROTECTED = (".git/",)
 
 
 # ---------- helpers ----------
@@ -43,16 +47,39 @@ def _inside_repo(relative_path: str) -> Path:
     return target
 
 
-def _check_editable(relative_path: str) -> Path:
+def _under(rel: str, folder: str) -> bool:
+    """True if rel is folder itself or inside it. 'src-other' is not inside 'src'."""
+    p = folder.rstrip("/")
+    return rel == p or rel.startswith(p + "/")
+
+
+def _matches(rel: str, pattern: str) -> bool:
+    """Anchored glob match against the repo-relative path. '*' never crosses a '/'."""
+    return PurePosixPath("/" + rel).match("/" + pattern.lstrip("/"))
+
+
+def _check_editable(relative_path: str, *, creating: bool = False) -> Path:
+    """Refuse any path the agent may not change. Order matters; each step only narrows.
+
+    1. containment, 2. editable_paths allow-list, 3. HARD_PROTECTED (never config),
+    4. creatable_paths: a NEW file matching a glob may be created even inside a
+       protected folder, so a feature can add tests without being able to edit them,
+    5. protected_paths.
+    """
     target = _inside_repo(relative_path)
     rel = target.relative_to(REPO).as_posix()
     config = _config()
     editable = [p.rstrip("/") for p in config.get("editable_paths", [])]  # optional allow-list
-    if editable and not any(e in ("", ".") or rel == e or rel.startswith(e + "/") for e in editable):
+    if editable and not any(e in ("", ".") or _under(rel, e) for e in editable):
         raise PermissionError(f"'{rel}' is outside the editable paths {editable}")
-    for protected in config.get("protected_paths", []) + [".git/"]:
-        p = protected.rstrip("/")
-        if rel == p or rel.startswith(p + "/"):
+    for hard in HARD_PROTECTED:
+        if _under(rel, hard):
+            raise PermissionError(f"'{rel}' is protected and can't be changed by the agent")
+    if creating and not target.exists() and any(
+            _matches(rel, pattern) for pattern in config.get("creatable_paths", [])):
+        return target
+    for protected in config.get("protected_paths", []):
+        if _under(rel, protected):
             raise PermissionError(f"'{rel}' is protected and can't be changed by the agent")
     return target
 
@@ -170,13 +197,15 @@ def edit_file(path: str, old_text: str, new_text: str) -> dict:
 
 def create_file(path: str, content: str) -> dict:
     """Create a NEW text file in the target repository. Refuses to overwrite an existing file.
+    A new test file may be created where the repo's creatable_paths allows it, even though
+    existing tests can never be edited.
 
     Args:
         path: repo-relative path of the new file.
         content: full file content.
     """
     try:
-        target = _check_editable(path)
+        target = _check_editable(path, creating=True)
     except (PermissionError, FileNotFoundError) as e:
         return {"status": "error", "message": str(e)}
     if target.exists():

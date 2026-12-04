@@ -14,8 +14,8 @@ Instructions for AI coding agents working **on** this repository.
 
 | | |
 |---|---|
-| What this is | A POC: **one** ADK agent takes a plain-language task, edits a repo, runs its tests, opens a PR |
-| Active code | `poc/` |
+| What this is | A POC: an ADK agent takes a plain-language task, edits a repo, runs its tests, opens a PR. `fix_agent` is one agent; `dev_team` is the same tools split across six agents |
+| Active code | `poc/` — `fix_agent/` (tools and guardrails), `dev_team/` (multi-agent team) |
 | Parked code | `prototype/` — the Requirements Agent. Do not extend it |
 | Where the agent runs | Docker, `adk web` on port 8000 |
 | Where the agent *edits* | A **separate clone** at `poc/workspace/agentic-ai-sdlc/`, never this working tree |
@@ -47,12 +47,12 @@ git clone https://github.com/dipesharma29/agentic-ai-sdlc.git poc\workspace\agen
 | Task | Command |
 |---|---|
 | Start the agent | `cd poc; docker compose up --build` |
-| Chat UI | http://localhost:8000 → pick `fix_agent` |
-| Send a task | `cd poc; python call_agent.py "<task>"` |
+| Chat UI | http://localhost:8000 → pick `fix_agent`, or `dev_team` for the multi-agent team |
+| Send a task | `cd poc; python call_agent.py "<task>"` (set `AGENT_APP=dev_team` for the team) |
 | Approve / reject | `python call_agent.py --approve <session_id>` |
 | Guardrail tests | `python -m unittest discover -s poc/tests -q` |
 | Lint | `ruff check .` |
-| Sample-site tests | `python -m unittest discover -s poc/sample_site/tests -q` |
+| Sample-site tests | `python poc/sample_site/run_checks.py` (builds the Services page, then runs every test) |
 | Reload after `.env` edits | `docker compose up -d --force-recreate` |
 
 The guardrail suite needs nothing installed — `tools.py` runs on the standard library

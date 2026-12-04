@@ -1,0 +1,11 @@
+{
+  "gst_percent": 18,
+  "member_discount_percent": 10,
+  "services": [
+    {"name": "Consultation", "price": 750, "active": true},
+    {"name": "Vaccination", "price": 1200, "active": true},
+    {"name": "Dental cleaning", "price": 3500, "active": true},
+    {"name": "Orthopaedic surgery", "price": 120000, "active": true},
+    {"name": "Grooming", "price": 900, "active": "false"}
+  ]
+}

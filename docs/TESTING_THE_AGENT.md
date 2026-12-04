@@ -79,7 +79,7 @@ git -C D:\ai-dlc-project\poc\workspace\agentic-ai-sdlc pull
 **4. Check the baseline you expect the agent to report**
 
 ```powershell
-cd D:\ai-dlc-project\poc\workspace\agentic-ai-sdlc; python -m unittest discover -s poc/sample_site/tests -q
+cd D:\ai-dlc-project\poc\workspace\agentic-ai-sdlc; python poc/sample_site/run_checks.py
 ```
 
 Note the failure count. If the agent reports a different one, it is reading something else.
