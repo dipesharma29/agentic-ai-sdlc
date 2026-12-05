@@ -115,9 +115,16 @@ above is the evidence.
 6. **The Code Review agent sending work back has not been seen live.** The rule is
    built and checked directly, but in the runs so far the reviewer approved on the
    first round.
-7. **`dev_team` has not opened a real pull request.** Every run so far had the GitHub
-   token blanked. The push path is the same `commit_and_open_pr` that `fix_agent` has
-   used successfully.
+7. **The AI reviewer checks behaviour, not test quality or lint.** On 5 December
+   `dev_team` opened its first real pull request,
+   [#4](https://github.com/dipesharma29/agentic-ai-sdlc/pull/4), from the Services
+   complaint. The fix was correct and Grooming was kept. But the Testing agent's new
+   `test_pricing_extra.py` holds a wrong expected value that is overridden by a special
+   case, its own "Wait, let's verify" reasoning as comments, and an unused import that
+   fails `ruff`. The Code Review agent approved it anyway, because `test_command` does not
+   run lint. #4 is left unmerged so the planted bug stays on `main` for demonstrations.
+   `show_changes` now lists new files: before, a new test file was committed without
+   appearing in the diff the reviewer reads (guardrail tests cover this, 45 in total).
 8. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 

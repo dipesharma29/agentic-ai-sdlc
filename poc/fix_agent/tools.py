@@ -259,8 +259,14 @@ def create_branch(name: str) -> dict:
 
 
 def show_changes() -> dict:
-    """Show the diff of all uncommitted changes the agent has made."""
-    return {"status": "success", "branch": _current_branch(), "diff": _git("diff").stdout[-6000:]}
+    """Show the diff of all uncommitted changes the agent has made, including new files."""
+    # Plain `git diff` skips untracked files, so a new test file would be committed without
+    # ever appearing in a review. Intent-to-add records the path only, not its content.
+    new_files = [f for f in _git("ls-files", "--others", "--exclude-standard").stdout.splitlines() if f]
+    if new_files:
+        _git("add", "--intent-to-add", "--", *new_files)
+    return {"status": "success", "branch": _current_branch(), "new_files": new_files,
+            "diff": _git("diff").stdout[-6000:]}
 
 
 def commit_and_open_pr(title: str, body: str) -> dict:

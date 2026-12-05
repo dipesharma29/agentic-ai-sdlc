@@ -355,5 +355,34 @@ class ToolsNeverRaise(GuardrailTest):
         self.assertEqual(self.tools.edit_file("src/nope.html", "a", "b")["status"], "error")
 
 
+class ReviewSeesEverything(GuardrailTest):
+    """show_changes is what a reviewer reads. A file it hides is committed unreviewed."""
+
+    def test_new_test_file_appears_in_the_diff(self):
+        self.on_agent_branch()
+        created = self.tools.create_file("src/tests/test_new.py", "assert 'reviewed'\n")
+        self.assertEqual(created["status"], "success", created)
+        changes = self.tools.show_changes()
+        self.assertIn("src/tests/test_new.py", changes["new_files"])
+        self.assertIn("assert 'reviewed'", changes["diff"])
+
+    def test_edits_and_new_files_appear_together(self):
+        self.on_agent_branch()
+        self.tools.edit_file("src/page.html", "<p>unique line</p>", "<p>changed line</p>")
+        self.tools.create_file("src/extra.html", "<p>brand new</p>\n")
+        diff = self.tools.show_changes()["diff"]
+        self.assertIn("+<p>changed line</p>", diff)
+        self.assertIn("+<p>brand new</p>", diff)
+
+    def test_commit_still_includes_the_new_file(self):
+        self.on_agent_branch()
+        self.tools.create_file("src/tests/test_new.py", "assert True\n")
+        self.tools.show_changes()
+        result = self.tools.commit_and_open_pr("Add a test", "body")
+        self.assertTrue(result.get("committed_locally"), result)
+        tracked = git(self.repo, "ls-files").stdout.split()
+        self.assertIn("src/tests/test_new.py", tracked)
+
+
 if __name__ == "__main__":
     unittest.main()
