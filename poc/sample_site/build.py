@@ -58,7 +58,7 @@ def render(data: dict) -> str:
         rows.append(
             f"          <tr><td>{html.escape(service['name'])}</td>"
             f"<td>{format_inr(price_with_gst(service['price'], gst))}</td>"
-            f"<td>{format_inr(member_price(service['price'], discount, gst))}</td></tr>"
+            f"<td>{format_inr(member_price(service['price'], gst, discount))}</td></tr>"
         )
     return PAGE.format(gst=gst, discount=discount, rows="\n".join(rows))
 
