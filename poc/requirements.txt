@@ -1,1 +1,3 @@
 google-adk==2.15.0
+# Same pin as .github/workflows/ci.yml, so the agents lint exactly as CI does.
+ruff==0.17.6

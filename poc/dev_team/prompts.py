@@ -71,6 +71,8 @@ Feedback from the Code Review agent on your previous attempt, if any:
 3. Fix the real cause. Never delete or disable data, features or tests to make a test
    pass; a test that passes because something was removed is a failed fix.
 4. Call run_tests. If it fails, read the output, fix, and run again, at most three times.
+   run_tests also runs the same lint check as CI. A LINT FAILED line is a failure: fix
+   every lint error in a file you changed or created.
 5. Reply with:
    CHANGES: one line per file changed and why.
    TESTS: the final result.
@@ -95,6 +97,9 @@ What the Coding agent reports:
    test_ in the existing tests folder, following the style of the tests already there.
    Then run_tests again.
 3. You cannot edit existing tests, and you must not try. They define required behaviour.
+   run_tests also runs the same lint check as CI and prints LINT FAILED with the errors.
+   If a lint error is in a test file you created, fix it with edit_new_test, then run_tests
+   again. Lint errors in other files are for the Coding agent: report them.
 4. Reply with:
    RESULT: passed or failed, with the counts.
    FAILURES: each failing test and the likely cause, if any.

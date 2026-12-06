@@ -256,6 +256,67 @@ class CreatablePaths(GuardrailTest):
         self.assertRefused(self.tools.create_file("src/tests/test_extra.py", "pass"), "create an agent/ branch")
 
 
+class OwnNewTests(GuardrailTest):
+    """An agent may fix a test it created in this run (say, a lint error). Nothing else.
+
+    "Created in this run" means: matches creatable_paths and is not in HEAD.
+    """
+
+    def create_own_test(self) -> None:
+        self.on_agent_branch()
+        result = self.tools.create_file("src/tests/test_extra.py", "import sys\npass\n")
+        self.assertEqual(result["status"], "success", result)
+
+    def test_edit_new_test_can_fix_a_test_created_in_this_run(self):
+        self.create_own_test()
+        result = self.tools.edit_new_test("src/tests/test_extra.py", "import sys\n", "")
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual((self.repo / "src" / "tests" / "test_extra.py").read_text(encoding="utf-8"), "pass\n")
+
+    def test_edit_file_can_also_fix_it(self):
+        self.create_own_test()
+        result = self.tools.edit_file("src/tests/test_extra.py", "import sys\n", "")
+        self.assertEqual(result["status"], "success", result)
+
+    def test_edit_new_test_cannot_touch_a_committed_test(self):
+        self.on_agent_branch()
+        self.assertRefused(
+            self.tools.edit_new_test("src/tests/test_page.py", "# the required behaviour", "# gone"),
+            "not a test file you created")
+        self.assertIn("required behaviour",
+                      (self.repo / "src" / "tests" / "test_page.py").read_text(encoding="utf-8"))
+
+    def test_edit_new_test_cannot_touch_source_code(self):
+        self.on_agent_branch()
+        self.assertRefused(self.tools.edit_new_test("src/page.html", "unique line", "changed"),
+                           "not a test file you created")
+
+    def test_a_new_file_not_matching_the_glob_stays_protected(self):
+        """An untracked conftest.py does not match the glob, so neither tool may change it."""
+        self.on_agent_branch()
+        (self.repo / "src" / "tests" / "conftest.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertRefused(self.tools.edit_new_test("src/tests/conftest.py", "x = 1", "x = 2"),
+                           "not a test file you created")
+        self.assertRefused(self.tools.edit_file("src/tests/conftest.py", "x = 1", "x = 2"), "protected")
+
+    def test_once_committed_the_new_test_is_locked(self):
+        self.create_own_test()
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "--quiet", "-m", "agent commit")
+        self.assertRefused(self.tools.edit_new_test("src/tests/test_extra.py", "import sys", "x"),
+                           "not a test file you created")
+        self.assertRefused(self.tools.edit_file("src/tests/test_extra.py", "import sys", "x"), "protected")
+
+    def test_edit_new_test_cannot_escape_the_repo(self):
+        self.on_agent_branch()
+        self.assertRefused(self.tools.edit_new_test("../outside/test_x.py", "a", "b"), "outside the repository")
+
+    def test_edit_new_test_still_needs_an_agent_branch(self):
+        (self.repo / "src" / "tests" / "test_extra.py").write_text("import sys\n", encoding="utf-8")
+        self.assertRefused(self.tools.edit_new_test("src/tests/test_extra.py", "import sys", "x"),
+                           "create an agent/ branch")
+
+
 class BranchRequirement(GuardrailTest):
     """Work starts with create_branch, or it does not start."""
 
