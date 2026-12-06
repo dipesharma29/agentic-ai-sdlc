@@ -7,7 +7,8 @@ left to a model. Every agent uses the same guarded tools as fix_agent; what diff
 which tools each one is given:
 
 - only the Orchestrator can create the branch;
-- only the Coding and Testing agents can write files, and Testing can only add new files;
+- only the Coding and Testing agents can write files; Testing can only add new test files
+  and fix the ones it added in this run;
 - the Code Review agent cannot write anything, so whoever writes code never approves it;
 - only the Reporter can reach GitHub, behind a human confirmation and the reviewer's approval.
 
@@ -93,7 +94,7 @@ tester = Agent(
     model=_model(TEAM_MODEL),
     description="Runs the suite and adds new tests for uncovered behaviour. Cannot edit tests.",
     instruction=prompts.TESTER,
-    tools=[*READ_TOOLS, tools.create_file, tools.run_tests],
+    tools=[*READ_TOOLS, tools.create_file, tools.edit_new_test, tools.run_tests],
     output_key="test_report",
 )
 

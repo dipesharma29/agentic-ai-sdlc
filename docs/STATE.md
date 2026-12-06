@@ -28,13 +28,13 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, location `global`, returned a completion |
 | GitHub token | Authenticates; has push access, so the agent can branch and open pull requests |
-| Guardrail suite | 42 tests, all passing — `python -m unittest discover -s poc/tests -q`. 8 of them cover `creatable_paths` |
+| Guardrail suite | 50 tests, all passing — `python -m unittest discover -s poc/tests -q`. 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only) |
 | `dev_team` human gate | Approving resumes at the Reporter; earlier agents do not run again. Checked with a throwaway spike, then on a full run |
 | `dev_team` code rules | Checked directly in the container: no approval while tests fail; no PR unless the reviewer approved |
 | `dev_team` model retry | All 6 agents retry up to 4 times. With the HTTP layer faked: a constant 429 made 5 attempts (waits 2.7, 4.6, 8.5, 16.6 s) then failed; a 400 made 1 attempt; 429, 429, then success recovered on attempt 3 |
 | `dev_team` end to end | Services bugs fixed, suite green, paused for approval, committed on approval. GitHub token blanked, so nothing was pushed. See "Multi-agent team: first runs" |
 | Lint | Clean — `ruff check .` |
-| Sample-site suite | `python poc/sample_site/run_checks.py`: 11 tests. On `demo/services-page`, 8 failures: the 7 planted Services bugs plus the logo alt text that PR #2 fixes. All are meant to be there |
+| Sample-site suite | `python poc/sample_site/run_checks.py`: builds, runs the tests, then runs `ruff check` on the sample site with CI's rules (skipped, with a notice, where ruff is not installed; the container has it). On `main`, 2 failures from the planted member-price bug, and lint OK. Checked on the host; a throwaway test file with unsorted and unused imports made it exit 1 with the ruff errors |
 | `poc/fix_agent/tools.py` | Imports on the standard library alone, with no ADK present |
 | `poc/docker-compose.yml` | Valid |
 

@@ -5,7 +5,8 @@ Guardrails are enforced here in code, not in the prompt:
 - every path must stay inside the target repo;
 - if editable_paths is set, only files under those folders can be changed;
 - protected paths (tests, config, .git) can't be edited;
-- creatable_paths (globs) may allow a NEW file inside a protected folder, never .git/;
+- creatable_paths (globs) may allow a NEW file inside a protected folder, never .git/,
+  and later edits to that file while it is still uncommitted; committed files stay locked;
 - edits are exact find-and-replace (must match exactly once);
 - the only command that can run is the repo's test_command (no shell);
 - git work happens only on branches named agent/*; nothing is ever merged.
@@ -63,7 +64,9 @@ def _check_editable(relative_path: str, *, creating: bool = False) -> Path:
 
     1. containment, 2. editable_paths allow-list, 3. HARD_PROTECTED (never config),
     4. creatable_paths: a NEW file matching a glob may be created even inside a
-       protected folder, so a feature can add tests without being able to edit them,
+       protected folder, so a feature can add tests without being able to edit them.
+       The same file may then be edited while it is not in HEAD, so an agent can fix
+       a mistake (a lint error) in a test it wrote itself, never one already committed.
     5. protected_paths.
     """
     target = _inside_repo(relative_path)
@@ -75,8 +78,8 @@ def _check_editable(relative_path: str, *, creating: bool = False) -> Path:
     for hard in HARD_PROTECTED:
         if _under(rel, hard):
             raise PermissionError(f"'{rel}' is protected and can't be changed by the agent")
-    if creating and not target.exists() and any(
-            _matches(rel, pattern) for pattern in config.get("creatable_paths", [])):
+    if any(_matches(rel, pattern) for pattern in config.get("creatable_paths", [])) and (
+            not target.exists() if creating else _not_in_head(rel)):
         return target
     for protected in config.get("protected_paths", []):
         if _under(rel, protected):
@@ -88,6 +91,13 @@ def _git(*args: str) -> subprocess.CompletedProcess:
     # check=False: callers inspect returncode; a failed git command is a result, not a crash.
     return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True,
                           timeout=120, check=False)
+
+
+def _not_in_head(rel: str) -> bool:
+    """True only if git positively says HEAD has no such path. Any git error means False,
+    so a failure to check refuses the edit rather than allowing it."""
+    result = _git("ls-tree", "--name-only", "HEAD", "--", rel)
+    return result.returncode == 0 and not result.stdout.strip()
 
 
 def _current_branch() -> str:
@@ -175,6 +185,7 @@ def read_file(path: str) -> dict:
 def edit_file(path: str, old_text: str, new_text: str) -> dict:
     """Replace one exact piece of text in a file. old_text must appear exactly once
     (include enough surrounding text to make it unique). Do not include line-number prefixes.
+    Existing tests can never be edited; a test file you created yourself in this run can be.
 
     Args:
         path: repo-relative path.
@@ -215,6 +226,27 @@ def create_file(path: str, content: str) -> dict:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
     return {"status": "success", "path": path}
+
+
+def edit_new_test(path: str, old_text: str, new_text: str) -> dict:
+    """Fix a test file YOU created in this run, for example after a lint error. Works like
+    edit_file, but only on an uncommitted file matching the repo's creatable_paths. It can
+    never change source code, or a test that is already committed.
+
+    Args:
+        path: repo-relative path of a test file you created with create_file.
+        old_text: exact existing text to replace.
+        new_text: replacement text.
+    """
+    try:
+        rel = _inside_repo(path).relative_to(REPO).as_posix()
+        patterns = _config().get("creatable_paths", [])
+    except (PermissionError, FileNotFoundError) as e:
+        return {"status": "error", "message": str(e)}
+    if not (any(_matches(rel, pattern) for pattern in patterns) and _not_in_head(rel)):
+        return {"status": "error", "message": f"'{rel}' is not a test file you created in this run; "
+                                              "existing tests and source code can't be changed here"}
+    return edit_file(path, old_text, new_text)
 
 
 def run_tests() -> dict:

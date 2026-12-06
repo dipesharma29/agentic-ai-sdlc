@@ -44,6 +44,7 @@ disturb the files you are editing, and its `git status` is its own.
 | `read_file` | first 400 lines, numbered | paths outside the repo |
 | `edit_file` | one exact find-and-replace | matches ≠ 1; protected or non-editable paths; no `agent/` branch |
 | `create_file` | a new file | overwriting an existing file; same path rules |
+| `edit_new_test` | `edit_file`, limited to a test file created in this run | anything not matching `creatable_paths`, or already in `HEAD` |
 | `run_tests` | **only** the repo's `test_command` | anything else; times out at 300s |
 | `create_branch` | `agent/<slug>` from `BASE_BRANCH` | a dirty working tree |
 | `show_changes` | the uncommitted diff | — |
@@ -69,7 +70,9 @@ The model chooses *what* to do. It cannot widen *what is possible*. Five limits,
    **Creatable paths** are the one exception for the rest: `create_file` may add a *new*
    file matching a `creatable_paths` glob inside a protected folder, so a feature can add
    tests, while `edit_file` still refuses every existing test. Globs are anchored and `*`
-   does not cross a `/`. A file that already exists is never covered.
+   does not cross a `/`. A file that already exists is never covered by `create_file`.
+   Once created, that file may be edited while it is **not in `HEAD`**, so an agent can fix
+   a lint error in a test it wrote itself. A committed test can never be edited.
 4. **Exact, unique edits.** `old_text` must appear exactly once. A model quoting from memory
    is refused rather than guessed at, and an ambiguous anchor cannot silently hit the wrong
    line.
@@ -223,7 +226,7 @@ What each agent can do is set by the tools it is constructed with:
 | orchestrator | ✅ | — | — | — | — | ✅ | — |
 | code_analysis | ✅ | — | — | ✅ | — | — | — |
 | coding | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
-| testing | ✅ | — | ✅ new files only | ✅ | — | — | — |
+| testing | ✅ | own new tests only (`edit_new_test`) | ✅ new files only | ✅ | — | — | — |
 | code_review | ✅ | — | — | ✅ | ✅ | — | — |
 | reporter | — | — | — | — | ✅ | — | ✅ gated |
 
