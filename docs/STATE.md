@@ -28,7 +28,7 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, location `global`, returned a completion |
 | GitHub token | Authenticates; has push access, so the agent can branch and open pull requests |
-| Guardrail suite | 50 tests, all passing — `python -m unittest discover -s poc/tests -q`. 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only) |
+| Guardrail suite | 53 tests, all passing — `python -m unittest discover -s poc/tests -q`. 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files |
 | `dev_team` human gate | Approving resumes at the Reporter; earlier agents do not run again. Checked with a throwaway spike, then on a full run |
 | `dev_team` code rules | Checked directly in the container: no approval while tests fail; no PR unless the reviewer approved |
 | `dev_team` model retry | All 6 agents retry up to 4 times. With the HTTP layer faked: a constant 429 made 5 attempts (waits 2.7, 4.6, 8.5, 16.6 s) then failed; a 400 made 1 attempt; 429, 429, then success recovered on attempt 3 |
@@ -115,16 +115,18 @@ above is the evidence.
 6. **The Code Review agent sending work back has not been seen live.** The rule is
    built and checked directly, but in the runs so far the reviewer approved on the
    first round.
-7. **The AI reviewer checks behaviour, not test quality or lint.** On 5 December
+7. **The AI reviewer checks behaviour, not test quality.** On 5 December
    `dev_team` opened its first real pull request,
    [#4](https://github.com/dipesharma29/agentic-ai-sdlc/pull/4), from the Services
    complaint. The fix was correct and Grooming was kept. But the Testing agent's new
    `test_pricing_extra.py` holds a wrong expected value that is overridden by a special
    case, its own "Wait, let's verify" reasoning as comments, and an unused import that
-   fails `ruff`. The Code Review agent approved it anyway, because `test_command` does not
-   run lint. #4 is left unmerged so the planted bug stays on `main` for demonstrations.
-   `show_changes` now lists new files: before, a new test file was committed without
-   appearing in the diff the reviewer reads (guardrail tests cover this, 45 in total).
+   fails `ruff`. The Code Review agent approved it anyway. #4 was closed unmerged when the
+   Services bugs were replaced by a new demo bug. Two causes are fixed since: the sample
+   site's `test_command` now runs `ruff`, so lint errors fail `run_tests` before approval;
+   and `show_changes` now lists new files and includes them in the diff (before, a new
+   test file was committed without ever appearing in the diff the reviewer reads). Whether
+   the reviewer catches a badly written but passing test is still unproven.
 8. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 
