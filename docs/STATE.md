@@ -28,7 +28,7 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, location `global`, returned a completion |
 | GitHub token | Authenticates; has push access, so the agent can branch and open pull requests |
-| Guardrail suite | 53 tests, all passing — `python -m unittest discover -s poc/tests -q`. 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files |
+| Guardrail suite | 62 tests, all passing — `python -m unittest discover -s poc/tests -q`. 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files; 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them), the token never in a git command line, search past the 500-file listing cap, `read_file` paging, head-first diffs, and branching from a freshly fetched `origin/<base>` |
 | `dev_team` human gate | Approving resumes at the Reporter; earlier agents do not run again. Checked with a throwaway spike, then on a full run |
 | `dev_team` code rules | Checked directly in the container: no approval while tests fail; no PR unless the reviewer approved |
 | `dev_team` model retry | All 6 agents retry up to 4 times. With the HTTP layer faked: a constant 429 made 5 attempts (waits 2.7, 4.6, 8.5, 16.6 s) then failed; a 400 made 1 attempt; 429, 429, then success recovered on attempt 3 |

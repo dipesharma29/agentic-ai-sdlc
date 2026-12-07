@@ -8,10 +8,13 @@ Guardrails are enforced here in code, not in the prompt:
 - creatable_paths (globs) may allow a NEW file inside a protected folder, never .git/,
   and later edits to that file while it is still uncommitted; committed files stay locked;
 - edits are exact find-and-replace (must match exactly once);
-- the only command that can run is the repo's test_command (no shell);
+- the only command that can run is the repo's test_command (no shell), and it runs
+  with an allow-listed environment, so the repo's code never sees the agent's secrets;
+- the GitHub token is passed in the environment, never in a command line or URL;
 - git work happens only on branches named agent/*; nothing is ever merged.
 """
 
+import base64
 import json
 import os
 import re
@@ -25,11 +28,24 @@ from pathlib import Path, PurePosixPath
 REPO = Path(os.getenv("TARGET_REPO", "/app/poc/workspace/agentic-ai-sdlc")).resolve()
 SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", ".venv"}
 MAX_READ_LINES = 400
+MAX_LIST_FILES = 500
+MAX_DIFF_CHARS = 20000
 TEST_TIMEOUT_SECONDS = int(os.getenv("TEST_TIMEOUT_SECONDS", "300"))
 BRANCH_PREFIX = "agent/"
 # Never writable, whatever .agent.json says. A new file under .git/hooks/ would be run
 # by the agent's own commit, so .git/ is kept out of reach of creatable_paths too.
 HARD_PROTECTED = (".git/",)
+# The test command runs the target repo's own code, so it gets only the environment it
+# needs to run, never the agent's credentials. A repo can name more variables with
+# "test_env" in .agent.json (e.g. JAVA_HOME); SECRET_ENV is refused even then.
+TEST_ENV_ALLOW = (
+    "PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TEMP", "TMP",
+    "VIRTUAL_ENV",
+    # Windows needs these to start a process at all.
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+)
+SECRET_ENV = ("GITHUB_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS")
 
 
 # ---------- helpers ----------
@@ -87,10 +103,36 @@ def _check_editable(relative_path: str, *, creating: bool = False) -> Path:
     return target
 
 
-def _git(*args: str) -> subprocess.CompletedProcess:
+def _git(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     # check=False: callers inspect returncode; a failed git command is a result, not a crash.
     return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True,
-                          timeout=120, check=False)
+                          timeout=120, check=False, env=env)
+
+
+def _github_auth_env(token: str) -> dict:
+    """The environment for a git call that talks to GitHub with the token.
+
+    The token goes in an HTTP header set through GIT_CONFIG_* variables, so it never
+    appears in a command line (visible to any process listing) or in a remote URL.
+    """
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {**os.environ,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}"}
+
+
+def _test_env(config: dict) -> dict:
+    """The allow-listed environment the repo's test command runs with."""
+    extra = [name for name in config.get("test_env", []) if name not in SECRET_ENV]
+    return {k: v for k, v in os.environ.items() if k.upper() in TEST_ENV_ALLOW or k in extra}
+
+
+def _walk(root: Path) -> list[str]:
+    """Every file under root as a sorted repo-relative path, skipping SKIP_DIRS."""
+    return sorted(p.relative_to(REPO).as_posix() for p in root.rglob("*")
+                  if p.is_file() and not (SKIP_DIRS & set(p.relative_to(REPO).parts)))
 
 
 def _not_in_head(rel: str) -> bool:
@@ -128,9 +170,13 @@ def list_files(sub_path: str = "") -> dict:
         root = _inside_repo(sub_path)
     except PermissionError as e:
         return {"status": "error", "message": str(e)}
-    files = sorted(p.relative_to(REPO).as_posix() for p in root.rglob("*")
-                   if p.is_file() and not (SKIP_DIRS & set(p.relative_to(REPO).parts)))
-    return {"status": "success", "count": len(files), "files": files[:500]}
+    files = _walk(root)
+    result = {"status": "success", "count": len(files), "files": files[:MAX_LIST_FILES]}
+    if len(files) > MAX_LIST_FILES:
+        result["truncated"] = True
+        result["note"] = (f"Showing {MAX_LIST_FILES} of {len(files)} files. "
+                          "Pass a sub_path to list one folder.")
+    return result
 
 
 def search_code(keywords: str, max_results: int = 30) -> dict:
@@ -144,7 +190,8 @@ def search_code(keywords: str, max_results: int = 30) -> dict:
     if not words:
         return {"status": "error", "message": "Give at least one keyword"}
     scored = []
-    for rel in list_files()["files"]:
+    # Every file, not list_files' capped listing: a search must not skip half a large repo.
+    for rel in _walk(REPO):
         try:
             lines = (REPO / rel).read_text(encoding="utf-8").splitlines()
         except (UnicodeDecodeError, OSError):
@@ -163,11 +210,14 @@ def search_code(keywords: str, max_results: int = 30) -> dict:
             "truncated": len(scored) > max_results}
 
 
-def read_file(path: str) -> dict:
-    """Read a text file from the target repository (first 400 lines, with line numbers).
+def read_file(path: str, offset: int = 1, limit: int = MAX_READ_LINES) -> dict:
+    """Read a text file from the target repository, with line numbers. Returns up to 400
+    lines at a time; for a longer file, call again with offset set to next_offset.
 
     Args:
         path: repo-relative path.
+        offset: first line to return, counted from 1.
+        limit: most lines to return, at most 400.
     """
     try:
         target = _inside_repo(path)
@@ -176,8 +226,14 @@ def read_file(path: str) -> dict:
         return {"status": "error", "message": f"No such file in {_repo_id()}: {path}"}
     except (PermissionError, UnicodeDecodeError, IsADirectoryError) as e:
         return {"status": "error", "message": str(e)}
-    numbered = "\n".join(f"{i:4}| {line}" for i, line in enumerate(lines[:MAX_READ_LINES], 1))
-    return {"status": "success", "path": path, "total_lines": len(lines), "content": numbered}
+    start = max(int(offset), 1)
+    end = min(start - 1 + max(min(int(limit), MAX_READ_LINES), 1), len(lines))
+    numbered = "\n".join(f"{i:4}| {lines[i - 1]}" for i in range(start, end + 1))
+    result = {"status": "success", "path": path, "total_lines": len(lines),
+              "from_line": start, "to_line": end, "content": numbered}
+    if end < len(lines):
+        result["next_offset"] = end + 1
+    return result
 
 
 # ---------- change ----------
@@ -252,13 +308,16 @@ def edit_new_test(path: str, old_text: str, new_text: str) -> dict:
 def run_tests() -> dict:
     """Run the repository's own test command (from .agent.json). No other commands can be run."""
     try:
-        command = _config()["test_command"]
+        config = _config()
+        command = config["test_command"]
     except (FileNotFoundError, KeyError) as e:
         return {"status": "error", "message": f"No test_command configured: {e}"}
     try:
         # check=False: a failing test suite is the normal case this tool reports on.
+        # env: the repo's tests are its own code, so they never see the agent's secrets.
         result = subprocess.run(command, cwd=REPO, capture_output=True, text=True,
-                                timeout=TEST_TIMEOUT_SECONDS, check=False)
+                                timeout=TEST_TIMEOUT_SECONDS, check=False,
+                                env=_test_env(config))
     except subprocess.TimeoutExpired:
         return {"status": "error", "message": f"Tests timed out after {TEST_TIMEOUT_SECONDS}s"}
     output = (result.stdout + result.stderr)[-4000:]
@@ -283,11 +342,26 @@ def create_branch(name: str) -> dict:
     if _git("status", "--porcelain").stdout.strip():
         return {"status": "error",
                 "message": "Working tree has uncommitted changes; a human must clean it up first"}
+    # Branch from the remote's latest base, not from whatever the clone last saw, so the
+    # agent never re-fixes something already merged. Without a remote, or if the fetch
+    # fails, fall back to the local base and say so.
+    start, note = base, None
+    if _git("remote", "get-url", "origin").returncode == 0:
+        token = os.getenv("GITHUB_TOKEN", "")
+        fetched = _git("fetch", "--quiet", "origin", base,
+                       env=_github_auth_env(token) if token else None)
+        if fetched.returncode == 0:
+            start = f"origin/{base}"
+        else:
+            note = "Could not fetch origin; branched from the local base, which may be out of date."
     _git("checkout", base)
-    r = _git("checkout", "-b", branch)
+    r = _git("checkout", "-b", branch, start)
     if r.returncode != 0:
         return {"status": "error", "message": r.stderr.strip()}
-    return {"status": "success", "branch": branch, "base": base}
+    result = {"status": "success", "branch": branch, "base": start}
+    if note:
+        result["note"] = note
+    return result
 
 
 def show_changes() -> dict:
@@ -297,8 +371,16 @@ def show_changes() -> dict:
     new_files = [f for f in _git("ls-files", "--others", "--exclude-standard").stdout.splitlines() if f]
     if new_files:
         _git("add", "--intent-to-add", "--", *new_files)
-    return {"status": "success", "branch": _current_branch(), "new_files": new_files,
-            "diff": _git("diff").stdout[-6000:]}
+    diff = _git("diff").stdout
+    result = {"status": "success", "branch": _current_branch(), "new_files": new_files,
+              "files": [f for f in _git("diff", "--name-only").stdout.splitlines() if f],
+              "stat": _git("diff", "--stat").stdout,
+              # Head first: the start of a change is never the part that gets dropped.
+              "diff": diff[:MAX_DIFF_CHARS], "truncated": len(diff) > MAX_DIFF_CHARS}
+    if result["truncated"]:
+        result["note"] = (f"The diff is {len(diff)} characters; only the first {MAX_DIFF_CHARS} "
+                          "are shown. Read the remaining files in 'files' with read_file.")
+    return result
 
 
 def commit_and_open_pr(title: str, body: str) -> dict:
@@ -324,10 +406,12 @@ def commit_and_open_pr(title: str, body: str) -> dict:
         return {"status": "success", "committed_locally": True, "branch": branch,
                 "note": "GITHUB_REPO / GITHUB_TOKEN not set, so nothing was pushed and no PR was opened."}
 
-    push_url = f"https://x-access-token:{token}@github.com/{repo_slug}.git"
-    p = _git("push", push_url, f"{branch}:{branch}")
+    # The token travels in a header set through the environment, never in argv or the URL.
+    auth_env = _github_auth_env(token)
+    p = _git("push", f"https://github.com/{repo_slug}.git", f"{branch}:{branch}", env=auth_env)
     if p.returncode != 0:
-        return {"status": "error", "message": p.stderr.replace(token, "***").strip()}
+        message = p.stderr.replace(token, "***").replace(auth_env["GIT_CONFIG_VALUE_0"], "***")
+        return {"status": "error", "message": message.strip()}
 
     req = urllib.request.Request(
         f"https://api.github.com/repos/{repo_slug}/pulls", method="POST",
