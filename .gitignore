@@ -5,6 +5,8 @@ __pycache__/
 workspace/
 .adk/
 poc/workspace/
+# Local feedback store (SQLite): decisions from real runs, never committed
+poc/data/
 
 # Internal working notes: kept locally, not shared with the repo
 AI_DLC_Understanding_and_Assessment.md

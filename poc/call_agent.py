@@ -2,8 +2,12 @@
 
 Usage:
   python call_agent.py "The About link on the home page is broken. Fix it."
-  python call_agent.py --approve <session_id>   # approve the pending commit/PR
+  python call_agent.py --approve <session_id>   # approve what is pending (story or PR)
   python call_agent.py --reject  <session_id>   # reject it
+  python call_agent.py --reject  <session_id> --comment "Also handle paging"
+                                               # dev_team story: send it back to revise
+  python call_agent.py --approve <session_id> --edit "As a ..., I want ..."
+                                               # dev_team story: approve an edited story
 
 Optional environment variables:
   AGENT_APP  which agent to use (default fix_agent; e.g. fix_agent_flash)
@@ -40,8 +44,14 @@ def run(session_id, parts):
                 fc = p["functionCall"]
                 if fc["name"] == "adk_request_confirmation":
                     pending = fc
-                    requested = fc["args"].get("originalFunctionCall", {}).get("args", {})
-                    print(f"\n>>> APPROVAL NEEDED: {json.dumps(requested)[:600]}")
+                    original = fc["args"].get("originalFunctionCall", {})
+                    hint = (fc["args"].get("toolConfirmation") or {}).get("hint", "")
+                    print(f"\n>>> APPROVAL NEEDED for {original.get('name')}:")
+                    # The story gate's hint holds the story itself; the PR gate's is generic.
+                    if original.get("name") == "submit_story" and hint:
+                        print(hint)
+                    else:
+                        print(json.dumps(original.get("args", {}))[:600])
                 else:
                     print(f"[tool call] {fc['name']}({json.dumps(fc.get('args', {}))[:200]})")
             elif p.get("functionResponse"):
@@ -70,8 +80,14 @@ def main():
         if not call:
             sys.exit("No pending approval found in that session.")
         confirmed = sys.argv[1] == "--approve"
+        options = sys.argv[3:]
+        if len(options) % 2 or any(o not in ("--comment", "--edit") for o in options[::2]):
+            sys.exit("Options are --comment \"text\" and --edit \"story\". See: python call_agent.py")
+        extra = dict(zip(options[::2], options[1::2], strict=True))
+        payload = {"comment": extra.get("--comment", ""), "edited_story": extra.get("--edit", "")}
         run(session_id, [{"functionResponse": {"id": call["id"], "name": "adk_request_confirmation",
-                                               "response": {"confirmed": confirmed}}}])
+                                               "response": {"confirmed": confirmed,
+                                                            "payload": payload}}}])
         return
 
     session_id = "s-" + uuid.uuid4().hex[:8]
