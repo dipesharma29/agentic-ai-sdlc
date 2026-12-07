@@ -165,7 +165,7 @@ poc/
   fix_agent/tools.py     the 9 tools and every guardrail. Stdlib only
   fix_agent/.env         settings — the only file compose reads (git-ignored)
   fix_agent_flash/       the same agent on gemini-3.5-flash, for comparison
-  dev_team/agent.py      the multi-agent team: six agents, the spine, resumable App
+  dev_team/agent.py      the multi-agent team: five agents, the spine, resumable App
   dev_team/prompts.py    the six instructions
   dev_team/review_tools.py  approve / request changes, and the "no PR without approval" rule
   tests/                 guardrail tests: try the attack, assert the refusal
@@ -209,10 +209,10 @@ A multi-agent team was on this list; it is now built as `dev_team` (section 8), 
    1. orchestrator    plan + create_branch                  → state "plan"
    2. code_analysis   root causes, baseline tests, read-only → state "analysis"
    3. LoopAgent "build_and_verify", at most 2 rounds
-        coding        implements                     (flash-lite) → state "implementation"
+        coding        implements                                 → state "implementation"
         testing       runs suite, adds NEW tests only            → state "test_report"
-        code_review   approves (ends loop) or sends back         → state "review"
-   4. reporter        commit_and_open_pr  [HUMAN GATE]
+        code_review   approves or sends back; if approved,  (flash) → state "review"
+                      commit_and_open_pr  [HUMAN GATE], then the loop ends
         │
         ▼
   Pull request → a human reviews and merges
@@ -227,17 +227,22 @@ What each agent can do is set by the tools it is constructed with:
 | code_analysis | ✅ | — | — | ✅ | — | — | — |
 | coding | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
 | testing | ✅ | own new tests only (`edit_new_test`) | ✅ new files only | ✅ | — | — | — |
-| code_review | ✅ | — | — | ✅ | ✅ | — | — |
-| reporter | — | — | — | — | ✅ | — | ✅ gated |
+| code_review | ✅ | — | — | ✅ | ✅ | — | ✅ gated |
 
 So whoever writes code never approves it, the Testing agent cannot weaken an existing test,
-and only the Reporter can reach GitHub.
+and only the Code Review agent can reach GitHub. There was a separate Reporter agent for
+the pull request; it was folded into Code Review, which already has the whole picture.
 
 **Two more rules, in code** (`poc/dev_team/review_tools.py`):
 
 - `approve_changes` re-runs the test suite and refuses to approve while it fails.
-- A `before_tool_callback` on the Reporter blocks `commit_and_open_pr` unless the Code
-  Review agent approved in this run. The human gate still applies on top.
+- A `before_tool_callback` on Code Review blocks `commit_and_open_pr` unless it called
+  `approve_changes` successfully in this run. The human gate still applies on top.
+- An `after_agent_callback` on Code Review (`end_loop_if_approved`) ends the loop once its
+  turn is over, if the verdict is approved. It is not done inside `approve_changes`: the
+  agent still has to open the PR, and that call pauses for a human. `LoopAgent` keeps its
+  exit flag in a local variable, so an escalation made before the pause is lost on resume,
+  and the resumed run would start another Coding round after the PR.
 
 **Shared state.** Each agent writes its handover with `output_key`; later agents read it
 through template variables in their instructions (`{plan}`, `{review?}` and so on).
@@ -245,7 +250,8 @@ through template variables in their instructions (`{plan}`, `{review?}` and so o
 **Why resumability is on.** `dev_team` exposes an ADK `App` with
 `ResumabilityConfig(is_resumable=True)`. Without it, answering the human gate would start
 the whole sequence again from the Orchestrator. With it, the approval resumes at the
-Reporter. This was checked with a throwaway spike before the team was built.
+Code Review agent, inside the loop. Resuming at a separate Reporter was checked with a
+throwaway spike and on a full run; resuming inside the loop has not been run yet.
 
 **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of the graph
 `Workflow` API. They still work in the pinned version, which is why they were chosen for
@@ -255,8 +261,8 @@ the MVP. Moving to `Workflow` is planned, not urgent: `Workflow` cannot yet sit 
 **Why not wrap the specialists as tools (`AgentTool`)?** Its nested session is thrown away,
 so a tool that needs human confirmation can never resume inside it. Sub-agents can.
 
-**Models.** The Coding agent runs on `DEV_MODEL` (default `gemini-3.5-flash-lite`), the rest
-on `TEAM_MODEL` (default `gemini-3.5-flash`), from `fix_agent/.env`.
+**Models.** Code Review runs on `REVIEW_MODEL` (default `gemini-3.5-flash`), every other
+agent on `TEAM_MODEL` (default `gemini-3.5-flash-lite`), from `fix_agent/.env`.
 
 **Model calls retry.** Vertex AI sometimes refuses a call with `429 RESOURCE_EXHAUSTED`
 when shared capacity is busy. Without retry options the client makes exactly one attempt,

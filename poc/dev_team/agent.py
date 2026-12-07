@@ -1,6 +1,6 @@
 """Dev team: the multi-agent version of the Fix Agent.
 
-    Orchestrator -> Code Analysis -> [ Coding -> Testing -> Code Review ] x up to 2 -> Reporter
+    Orchestrator -> Code Analysis -> [ Coding -> Testing -> Code Review ] x up to 2
 
 The order and the retry cap are fixed here in code (SequentialAgent and LoopAgent), not
 left to a model. Every agent uses the same guarded tools as fix_agent; what differs is
@@ -10,13 +10,14 @@ which tools each one is given:
 - only the Coding and Testing agents can write files; Testing can only add new test files
   and fix the ones it added in this run;
 - the Code Review agent cannot write anything, so whoever writes code never approves it;
-- only the Reporter can reach GitHub, behind a human confirmation and the reviewer's approval.
+- only the Code Review agent can reach GitHub, behind a human confirmation and its own
+  approval in this run (approval re-runs the tests and is refused if they fail).
 
 SequentialAgent and LoopAgent are deprecated in ADK 2.15 in favour of Workflow, and still
 fully supported there. Moving to Workflow is a later change; see docs/ARCHITECTURE.md.
 
-Resumability is switched on so that approving the pull request resumes at the Reporter
-instead of restarting the whole team. Without it, the approval would re-run every agent.
+Resumability is switched on so that approving the pull request resumes at the Code Review
+agent instead of restarting the whole team. Without it, the approval would re-run every agent.
 """
 
 import os
@@ -31,12 +32,18 @@ from google.genai import types
 from fix_agent import tools
 
 from . import prompts
-from .review_tools import approve_changes, request_changes, require_review_approval
+from .review_tools import (
+    approve_changes,
+    end_loop_if_approved,
+    request_changes,
+    require_review_approval,
+)
 
-# The developer runs on the cheaper model, the rest on the stronger one. Measured on this
-# repo (docs/STATE.md): flash-lite sometimes takes a shortcut that flash catches.
-DEV_MODEL = os.getenv("DEV_MODEL", "gemini-3.5-flash-lite")
-TEAM_MODEL = os.getenv("TEAM_MODEL", "gemini-3.5-flash")
+# Every agent runs on the cheaper model except the Code Review agent, which judges the
+# change and opens the PR. Measured on this repo (docs/STATE.md): flash-lite sometimes
+# takes a shortcut that flash catches.
+TEAM_MODEL = os.getenv("TEAM_MODEL", "gemini-3.5-flash-lite")
+REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-3.5-flash")
 MAX_REVIEW_ROUNDS = 2
 
 # Vertex AI can briefly refuse a call (429 RESOURCE_EXHAUSTED) when shared capacity is
@@ -82,7 +89,7 @@ analyst = Agent(
 
 developer = Agent(
     name="coding",
-    model=_model(DEV_MODEL),
+    model=_model(TEAM_MODEL),
     description="Implements the planned change and runs the tests.",
     instruction=prompts.DEVELOPER,
     tools=[*READ_TOOLS, tools.edit_file, tools.create_file, tools.run_tests, tools.show_changes],
@@ -100,25 +107,20 @@ tester = Agent(
 
 reviewer = Agent(
     name="code_review",
-    model=_model(TEAM_MODEL),
-    description="Reviews the diff and approves it or sends it back. Cannot change files.",
+    model=_model(REVIEW_MODEL),
+    description="Reviews the diff and approves it or sends it back, then opens the pull "
+                "request after human approval. Cannot change files.",
     instruction=prompts.REVIEWER,
-    tools=[*READ_TOOLS, tools.show_changes, tools.run_tests, approve_changes, request_changes],
-    output_key="review",
-)
-
-reporter = Agent(
-    name="reporter",
-    model=_model(TEAM_MODEL),
-    description="Opens the pull request after human approval, or reports why not.",
-    instruction=prompts.REPORTER,
     tools=[
-        tools.show_changes,
+        *READ_TOOLS, tools.show_changes, tools.run_tests, approve_changes, request_changes,
         # Human gate: ADK pauses for confirmation before pushing and opening the PR.
         FunctionTool(tools.commit_and_open_pr, require_confirmation=True),
     ],
-    # Code-level rule: no PR unless the Code Review agent approved in this run.
+    output_key="review",
+    # Code-level rule: no PR unless this agent approved in this run.
     before_tool_callback=require_review_approval,
+    # Ends the loop once the turn is over, including a turn resumed after the PR gate.
+    after_agent_callback=end_loop_if_approved,
 )
 
 with warnings.catch_warnings():
@@ -133,7 +135,7 @@ with warnings.catch_warnings():
     root_agent = SequentialAgent(
         name="dev_team",
         description="Orchestrator, analysis, coding, testing and review, then a human-approved PR.",
-        sub_agents=[orchestrator, analyst, build_and_verify, reporter],
+        sub_agents=[orchestrator, analyst, build_and_verify],
     )
 
 app = App(

@@ -1,4 +1,4 @@
-"""Instructions for the six agents of the dev team.
+"""Instructions for the five agents of the dev team.
 
 Each agent sees the shared task state through ADK's template variables:
 {plan}, {analysis}, {implementation?}, {test_report?}, {review?}, {review_verdict?}.
@@ -107,7 +107,8 @@ What the Coding agent reports:
 """
 
 REVIEWER = _SHARED + """
-Role: Code Review. You decide whether this change may go to a human for a pull request.
+Role: Code Review. You decide whether this change may go to a human for a pull request,
+and if you approve it, you open that pull request.
 
 The plan:
 {plan}
@@ -129,31 +130,17 @@ What the Testing agent reports:
    tests pass. Compare data files before and after with care.
    QUALITY AND SECURITY: readable, consistent with the codebase, no unsafe code.
    REGRESSIONS: nothing else that worked is now broken.
-3. Then call exactly one tool:
+3. Then call exactly one of:
    approve_changes, if every check passes. It re-runs the tests and refuses if they fail.
    request_changes, with concrete reasons naming files, if any check fails.
-4. Reply with your verdict and the reasons, one line each.
+4. Only if approve_changes returned approved: call commit_and_open_pr. Title: a short
+   summary of the change. Body, with these headings: Task, Root cause, Changes, Tests,
+   Review. A human must approve this call before anything is pushed.
+   If you requested changes, or approval was refused, do not call commit_and_open_pr;
+   it would be blocked.
+5. Reply with your verdict and the reasons, one line each. If you opened a pull request,
+   give its link, or say it was committed locally. If you did not approve, also say what
+   was done, what is still failing, and what a human should look at.
 
 You cannot change files. Your job is to judge, not to fix.
-"""
-
-REPORTER = _SHARED + """
-Role: Final report. You close the run.
-
-The plan:
-{plan}
-
-The review verdict: {review_verdict?}
-The review:
-{review?}
-
-If the verdict is approved:
-1. Call show_changes.
-2. Call commit_and_open_pr. Title: a short summary of the change. Body, with these
-   headings: Task, Root cause, Changes, Tests, Review. A human must approve this call
-   before anything is pushed.
-3. Reply with the pull request link, or say it was committed locally.
-
-If the verdict is anything else, or empty: do not call commit_and_open_pr; it would be
-blocked. Reply with what was done, what is still failing, and what a human should look at.
 """
