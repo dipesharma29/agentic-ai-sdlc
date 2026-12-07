@@ -41,6 +41,7 @@ from .review_tools import (
     request_changes,
     require_review_approval,
 )
+from .search_tools import semantic_search
 
 # Every agent runs on the cheaper model except the Code Review agent, which judges the
 # change and opens the PR. Measured on this repo (docs/STATE.md): flash-lite sometimes
@@ -72,7 +73,8 @@ def _model(name: str) -> Gemini:
     """A Gemini model on Vertex AI with the retry policy above."""
     return Gemini(model=name, retry_options=MODEL_RETRY)
 
-READ_TOOLS = [tools.list_files, tools.search_code, tools.read_file]
+# search_code finds exact words; semantic_search finds code by meaning (hybrid index).
+READ_TOOLS = [tools.list_files, tools.search_code, semantic_search, tools.read_file]
 
 orchestrator = Agent(
     name="orchestrator",
