@@ -24,24 +24,21 @@ Ordered by what unblocks the most. Current status lives in [STATE.md](STATE.md).
 - [x] Feedback store: every decision saved (SQLite, Firestore-shaped, JSONL export);
       past comments loaded as lessons.
 - [x] Hybrid code search (`semantic_search`), measured: recall@5 0.94 against 0.81.
-- [x] `poc/` renamed `mvp/`; the single-agent apps removed.
+- [x] `poc/` renamed `mvp/`; the single-agent apps removed. Merged as pull request #7.
+- [x] Architecture agent, after the story gate. It writes an ADR and the architecture doc
+      only under `doc_paths`, with `write_doc`. Wired and unit-tested; **not yet run live**,
+      because `doc_paths` reaches the agents' clone only once this branch is merged.
+- [x] Audit trail: an ADK plugin writes every agent, tool call, model call and decision to
+      `mvp/runs/<session>.jsonl`, redacted; `run_report.py` renders it. Checked live.
+- [x] Per-test results from an optional `test_report` (JUnit XML). Unit-tested; it runs
+      live with the API repo.
 
 **Still to do:**
 
-- [ ] Push the branches and open the pull requests; a human reviews and merges.
-- [ ] **Architecture agent.**
-  - It runs after the story gate.
-  - It decides whether the change affects the architecture (a new endpoint, module,
-    dependency, data model or integration).
-  - If it does, it writes an ADR and updates the architecture doc. It writes only under a
-    new `.agent.json` key, `doc_paths`.
-- [ ] **Traceability.**
-  - An ADK `BasePlugin` writing one JSONL line per agent step, tool call, model call and
-    human decision, with secrets redacted.
-  - A small report that turns a run into a timeline.
-- [ ] **Test results per test.**
-  - An optional `test_report` key in `.agent.json` (a JUnit XML path), parsed into passed,
-    failed and skipped lists.
+- [ ] Push `feat/day3-architecture-traceability` and open its pull request; a human
+      reviews and merges.
+- [ ] After that merge, one live run with architectural impact: an ADR written under
+      `doc_paths` and nowhere else.
 - [ ] **The API use case.**
   - A new FastAPI + pytest repository (`clinic-api`), with its own `.agent.json` and
     architecture doc.

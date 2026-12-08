@@ -1,5 +1,6 @@
 """Tools for the dev team's agents. Language-agnostic: everything repo-specific comes from
-the target repo's .agent.json (test command, protected paths, optional editable paths).
+the target repo's .agent.json (test command, protected paths, optional editable paths,
+optional test_report for per-test results, optional doc_paths for documentation).
 
 Guardrails are enforced here in code, not in the prompt:
 - every path must stay inside the target repo;
@@ -8,6 +9,8 @@ Guardrails are enforced here in code, not in the prompt:
 - creatable_paths (globs) may allow a NEW file inside a protected folder, never .git/,
   and later edits to that file while it is still uncommitted; committed files stay locked;
 - edits are exact find-and-replace (must match exactly once);
+- doc_paths (globs) let write_doc create or replace .md documents only, never anything
+  protected, never .agent.json, and only on an agent/ branch;
 - the only command that can run is the repo's test_command (no shell), and it runs
   with an allow-listed environment, so the repo's code never sees the agent's secrets;
 - the GitHub token is passed in the environment, never in a command line or URL;
@@ -22,6 +25,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
+from xml.etree import ElementTree
 
 # Default matches mvp/docker-compose.yml and dev_team/.env.example. A wrong path here
 # surfaces as "Target repo has no .agent.json" on the first tool call.
@@ -30,6 +34,8 @@ SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", "
 MAX_READ_LINES = 400
 MAX_LIST_FILES = 500
 MAX_DIFF_CHARS = 20000
+MAX_REPORT_BYTES = 5_000_000
+MAX_LISTED_TESTS = 200
 TEST_TIMEOUT_SECONDS = int(os.getenv("TEST_TIMEOUT_SECONDS", "300"))
 BRANCH_PREFIX = "agent/"
 # Never writable, whatever .agent.json says. A new file under .git/hooks/ would be run
@@ -305,13 +311,55 @@ def edit_new_test(path: str, old_text: str, new_text: str) -> dict:
     return edit_file(path, old_text, new_text)
 
 
+def write_doc(path: str, content: str) -> dict:
+    """Create or fully replace a Markdown document the repo allows for documentation, such
+    as its architecture document or an architecture decision record (ADR). Only paths the
+    repo's .agent.json lists under doc_paths are accepted, and only .md files. It can never
+    write code, tests or configuration.
+
+    Args:
+        path: repo-relative path of a .md file matching doc_paths, e.g. 'docs/adr/0002-x.md'.
+        content: the whole new content of the document, in Markdown.
+    """
+    try:
+        target = _inside_repo(path)
+        rel = target.relative_to(REPO).as_posix()
+        config = _config()
+    except (PermissionError, FileNotFoundError) as e:
+        return {"status": "error", "message": str(e)}
+    patterns = config.get("doc_paths", [])
+    if not patterns:
+        return {"status": "error", "message": "This repo lists no doc_paths in .agent.json"}
+    if not rel.endswith(".md"):
+        return {"status": "error", "message": f"'{rel}' is not a Markdown (.md) document"}
+    if not any(_matches(rel, pattern) for pattern in patterns):
+        return {"status": "error", "message": f"'{rel}' is not under the doc_paths {patterns}"}
+    # doc_paths can never reach what protects the repo, whatever .agent.json says.
+    off_limits = [*HARD_PROTECTED, ".agent.json", *config.get("protected_paths", [])]
+    if any(_under(rel, p) for p in off_limits) or target.name == ".agent.json":
+        return {"status": "error", "message": f"'{rel}' is protected and can't be changed by the agent"}
+    if not _current_branch().startswith(BRANCH_PREFIX):
+        return {"status": "error", "message": "Create an agent/ branch with create_branch before editing"}
+    existed = target.exists()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return {"status": "success", "path": rel, "action": "replaced" if existed else "created"}
+
+
 def run_tests() -> dict:
-    """Run the repository's own test command (from .agent.json). No other commands can be run."""
+    """Run the repository's own test command (from .agent.json). No other commands can be run.
+    If the repo names a JUnit XML "test_report", the result also lists every test that
+    passed, failed or was skipped."""
     try:
         config = _config()
         command = config["test_command"]
+        report_path = _test_report_path(config)
     except (FileNotFoundError, KeyError) as e:
         return {"status": "error", "message": f"No test_command configured: {e}"}
+    except PermissionError as e:
+        return {"status": "error", "message": str(e)}
+    if report_path and report_path.exists():
+        report_path.unlink()  # a report left by an earlier run must never be read as this one
     try:
         # check=False: a failing test suite is the normal case this tool reports on.
         # env: the repo's tests are its own code, so they never see the agent's secrets.
@@ -321,8 +369,56 @@ def run_tests() -> dict:
     except subprocess.TimeoutExpired:
         return {"status": "error", "message": f"Tests timed out after {TEST_TIMEOUT_SECONDS}s"}
     output = (result.stdout + result.stderr)[-4000:]
-    return {"status": "passed" if result.returncode == 0 else "failed",
-            "exit_code": result.returncode, "output": output}
+    outcome = {"status": "passed" if result.returncode == 0 else "failed",
+               "exit_code": result.returncode, "output": output}
+    if report_path:
+        outcome["tests"] = _read_junit(report_path)
+    return outcome
+
+
+def _test_report_path(config: dict) -> Path | None:
+    """The JUnit XML file .agent.json names as "test_report", if any, inside the repo."""
+    name = config.get("test_report")
+    if not name:
+        return None
+    path = _inside_repo(name)  # PermissionError if it points outside the repo
+    rel = path.relative_to(REPO).as_posix()
+    if any(_under(rel, hard) for hard in HARD_PROTECTED):
+        raise PermissionError(f"test_report '{rel}' is inside a protected folder")
+    return path
+
+
+def _read_junit(path: Path) -> dict:
+    """Per-test results from a JUnit XML report: the format pytest, Maven Surefire, Gradle
+    and jest-junit all write. Never raises: a missing or broken report is reported."""
+    if not path.exists():
+        return {"note": f"The test command wrote no report at {path.relative_to(REPO).as_posix()}"}
+    if path.stat().st_size > MAX_REPORT_BYTES:
+        return {"note": f"The test report is over {MAX_REPORT_BYTES // 1_000_000} MB; not read"}
+    try:
+        # The file comes from the repo's own test run. Python's expat parser does not
+        # resolve external entities and caps entity expansion, so a hostile file cannot
+        # reach the network or the disk through it.
+        root = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError as e:
+        return {"note": f"The test report is not valid XML: {e}"}
+    passed, failed, skipped = [], [], []
+    for case in root.iter("testcase"):
+        name = "::".join(p for p in (case.get("classname"), case.get("name")) if p)
+        problem = case.find("failure")
+        if problem is None:
+            problem = case.find("error")
+        if problem is not None:
+            detail = (problem.get("message") or problem.text or "").strip()
+            failed.append({"test": name, "message": detail[:300]})
+        elif case.find("skipped") is not None:
+            skipped.append(name)
+        else:
+            passed.append(name)
+    return {"total": len(passed) + len(failed) + len(skipped), "passed": len(passed),
+            "failed": len(failed), "skipped": len(skipped),
+            "failures": failed[:MAX_LISTED_TESTS], "passed_tests": passed[:MAX_LISTED_TESTS],
+            "skipped_tests": skipped[:MAX_LISTED_TESTS]}
 
 
 # ---------- git / PR ----------
