@@ -9,6 +9,9 @@ Usage:
   python call_agent.py --approve <session_id> --edit "As a ..., I want ..."
                                                # dev_team story: approve an edited story
 
+Each agent step is printed as it happens. A run takes minutes; leave it running.
+Pressing Ctrl+C disconnects, and ADK then stops the run.
+
 Optional environment variables:
   AGENT_APP  which ADK app to use (default dev_team)
   AGENT_URL  where ADK is running (default http://localhost:8000)
@@ -34,11 +37,27 @@ def post(path, body):
         return json.loads(r.read() or b"null")
 
 
+def stream(session_id, parts):
+    """Run the team and yield each event as ADK produces it (server-sent events)."""
+    body = {"app_name": APP, "user_id": USER, "session_id": session_id,
+            "new_message": {"role": "user", "parts": parts}}
+    req = urllib.request.Request(BASE + "/run_sse", method="POST", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json",
+                                          "Accept": "text/event-stream"})
+    # The timeout is per read: the longest silence allowed, e.g. a slow test run.
+    with urllib.request.urlopen(req, timeout=900) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("data:"):
+                yield json.loads(line[5:])
+
+
 def run(session_id, parts):
-    events = post("/run", {"app_name": APP, "user_id": USER, "session_id": session_id,
-                           "new_message": {"role": "user", "parts": parts}})
+    """Run the team, printing each step. Returns the approval it stops for, if any."""
     pending = None
-    for e in events:
+    for e in stream(session_id, parts):
+        if e.get("error"):
+            print(f"\n[error] {e['error']}")
         for p in (e.get("content") or {}).get("parts", []):
             if p.get("functionCall"):
                 fc = p["functionCall"]
@@ -62,6 +81,20 @@ def run(session_id, parts):
     return pending
 
 
+def pending_approval(session: dict) -> dict | None:
+    """The latest approval request in a session that nobody has answered yet, or None."""
+    asked, answered = [], set()
+    for e in session.get("events", []):
+        for p in (e.get("content") or {}).get("parts", []):
+            call, response = p.get("functionCall") or {}, p.get("functionResponse") or {}
+            if call.get("name") == "adk_request_confirmation":
+                asked.append(call)
+            if response.get("name") == "adk_request_confirmation":
+                answered.add(response.get("id"))
+    waiting = [c for c in asked if c.get("id") not in answered]
+    return waiting[-1] if waiting else None
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__.strip())
@@ -69,16 +102,12 @@ def main():
         if len(sys.argv) < 3:
             sys.exit(f"{sys.argv[1]} needs a session id. See: python call_agent.py")
         session_id = sys.argv[2]
-        # Find the pending confirmation call id from the session history.
         with urllib.request.urlopen(f"{BASE}/apps/{APP}/users/{USER}/sessions/{session_id}") as r:
             session = json.loads(r.read())
-        call = None
-        for e in session.get("events", []):
-            for p in (e.get("content") or {}).get("parts", []):
-                if (p.get("functionCall") or {}).get("name") == "adk_request_confirmation":
-                    call = p["functionCall"]
+        call = pending_approval(session)
         if not call:
-            sys.exit("No pending approval found in that session.")
+            sys.exit("No approval is waiting in that session: it was already answered, or the "
+                     "run is still going. Answering twice would replay the run.")
         confirmed = sys.argv[1] == "--approve"
         options = sys.argv[3:]
         if len(options) % 2 or any(o not in ("--comment", "--edit") for o in options[::2]):
