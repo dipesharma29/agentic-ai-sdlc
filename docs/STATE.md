@@ -1,8 +1,8 @@
 # Project state
 
-**Last updated:** 8 December 2026 (branch `feat/day4-clinic-api`, on top of
-`feat/day3-architecture-traceability`, which is open as pull request #8: the demo API
-target. Everything up to the `poc/` → `mvp/` rename is merged to `main` as pull request #7)
+**Last updated:** 8 December 2026 (branch `feat/day4-clinic-api`: the demo API target.
+Everything before it is merged to `main`: up to the `poc/` → `mvp/` rename as pull request
+#7, and the Architecture agent, audit trail and per-test results as pull request #8)
 
 What is true right now. Where something is unproven, this file says so.
 Read it before resuming work, and trust it over the READMEs.
@@ -150,7 +150,7 @@ Each row below was checked by executing something, not by reading the code.
 6. **Model retry has only recovered from a faked 429**, not yet from a real one.
 7. **One full run on clinic-api is one data point.** It went well; a second task, and a
    run rejected at the story gate, are still to rehearse. On the sample site, `doc_paths`
-   reaches the agents' clone only once pull request #8 is merged.
+   is now on `main`, but no sample-site run has reached the Architecture agent yet.
 8. **The Testing agent's value is unproven on clinic-api.** In the end-to-end run it added
    no tests of its own.
 9. **Rehearsing the same task again needs a fresh baseline.** The endpoint is now merged

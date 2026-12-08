@@ -35,24 +35,23 @@ Ordered by what unblocks the most. Current status lives in [STATE.md](STATE.md).
 
 **Still to do:**
 
-- [ ] Push `feat/day3-architecture-traceability` and open its pull request; a human
-      reviews and merges.
-- [ ] After that merge, one live run with architectural impact: an ADR written under
-      `doc_paths` and nowhere else.
-- [x] **The API use case, built.** `clinic-api` (FastAPI, pytest, ruff, CI, architecture
-      doc and two ADRs) is a local repository at `mvp/workspace/clinic-api/`, one commit.
-      The team runs on it with `docker-compose.clinic.yml`.
-- [ ] **Create the GitHub repository `dipesharma29/clinic-api-aisdlc`** (owner), then push the
-      local one to it and give the token access:
-      `git -C mvp/workspace/clinic-api remote add origin https://github.com/dipesharma29/clinic-api-aisdlc.git`
-      and `git -C mvp/workspace/clinic-api push -u origin main`. Until then it exists only on
-      this machine, the agents' branches start from the local `main`, and the PR step fails
-      at the push after a local commit.
-- [ ] **Rehearse three times:**
-  - one run rejected at the story gate with a comment;
-  - one run through to a real PR, closed unmerged afterwards.
+- [x] Pull request #8 (Architecture agent, audit trail, per-test results) merged.
+- [x] **The API use case.** `clinic-api` (FastAPI, pytest, ruff, CI, architecture doc and
+      ADRs) is on GitHub as `dipesharma29/clinic-api-aisdlc`; the team runs on it with
+      `docker-compose.clinic.yml`.
+- [x] One live run with architectural impact, end to end: the team wrote ADR 0003 under
+      `doc_paths` and nowhere else, and its pull request
+      ([clinic-api-aisdlc#1](https://github.com/dipesharma29/clinic-api-aisdlc/pull/1)) was
+      merged by a human.
+- [ ] Push `feat/day4-clinic-api` and open its pull request; a human reviews and merges.
+- [ ] **Rehearse on new tasks**, since the first demo task is merged:
+  - "cancel an appointment" (a new endpoint, so an ADR);
+  - the whitespace-reason fix, rejected once at the story gate with a comment (a fix, so
+    IMPACT: no);
+  - "a list of vets, and booking only with a listed vet" as the live demo task.
   - Record the best run as a fallback.
-- [ ] Rotate the GitHub token (see Known issues).
+- [ ] Write a short demo script.
+- [ ] Confirm the old GitHub tokens are revoked (see Known issues).
 
 ---
 
@@ -90,9 +89,10 @@ The design's central claim, still untested.
 
 ## Known issues
 
-- [ ] **Rotate the GitHub token.** It was once written into a loose file on disk that was
-      not covered by `.gitignore`. It never entered a commit (the history has been
-      checked), but it should be treated as exposed and replaced.
+- [ ] **Revoke the old GitHub tokens.** A new fine-grained token, limited to
+      `agentic-ai-sdlc` and `clinic-api-aisdlc` with Contents and Pull requests, has been
+      in use since 8 December 2026. The older token, once written into a loose file, and
+      one shared in a chat should both be revoked; that is not yet confirmed.
 - [ ] **The agents' clone can drift.** On 7 December its local `main` was 7 commits ahead
       and 12 behind `origin/main`, after the remote history was rewritten. Runs now branch
       from a freshly fetched `origin/<base>`, so this no longer matters for new work. To
