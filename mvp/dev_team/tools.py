@@ -30,7 +30,8 @@ from xml.etree import ElementTree
 # Default matches mvp/docker-compose.yml and dev_team/.env.example. A wrong path here
 # surfaces as "Target repo has no .agent.json" on the first tool call.
 REPO = Path(os.getenv("TARGET_REPO", "/app/mvp/workspace/agentic-ai-sdlc")).resolve()
-SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", ".venv"}
+SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", ".venv",
+             ".pytest_cache", ".ruff_cache", ".mypy_cache", ".tox"}
 MAX_READ_LINES = 400
 MAX_LIST_FILES = 500
 MAX_DIFF_CHARS = 20000

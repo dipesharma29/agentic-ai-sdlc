@@ -39,10 +39,15 @@ Ordered by what unblocks the most. Current status lives in [STATE.md](STATE.md).
       reviews and merges.
 - [ ] After that merge, one live run with architectural impact: an ADR written under
       `doc_paths` and nowhere else.
-- [ ] **The API use case.**
-  - A new FastAPI + pytest repository (`clinic-api`), with its own `.agent.json` and
-    architecture doc.
-  - Its GitHub repository is to be created by the owner.
+- [x] **The API use case, built.** `clinic-api` (FastAPI, pytest, ruff, CI, architecture
+      doc and two ADRs) is a local repository at `mvp/workspace/clinic-api/`, one commit.
+      The team runs on it with `docker-compose.clinic.yml`.
+- [ ] **Create the GitHub repository `dipesharma29/clinic-api`** (owner), then push the
+      local one to it and give the token access:
+      `git -C mvp/workspace/clinic-api remote add origin https://github.com/dipesharma29/clinic-api.git`
+      and `git -C mvp/workspace/clinic-api push -u origin main`. Until then it exists only on
+      this machine, the agents' branches start from the local `main`, and the PR step fails
+      at the push after a local commit.
 - [ ] **Rehearse three times:**
   - one run rejected at the story gate with a comment;
   - one run through to a real PR, closed unmerged afterwards.

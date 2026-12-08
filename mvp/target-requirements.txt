@@ -1,0 +1,10 @@
+# Test dependencies of the repositories the agents work on. run_tests runs a target repo's
+# test command inside this container, so whatever that command imports must be here.
+#
+# clinic-api (requirements-dev.txt there). fastapi, uvicorn and httpx already come with
+# google-adk at exactly the versions clinic-api pins; they are listed so a drift between
+# the two fails the image build instead of a demo run.
+fastapi==0.165.2
+uvicorn==0.56.0
+httpx==0.29.0
+pytest==9.2.0

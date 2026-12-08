@@ -29,6 +29,8 @@ What is verified right now: [../docs/STATE.md](../docs/STATE.md).
 | `call_agent.py` | Sends a task over ADK's REST API, and answers either gate |
 | `run_report.py` | Turns one run's audit trail into a Markdown report |
 | `runs/` | Audit trails, one JSONL file per session. Git-ignored |
+| `target-requirements.txt` | What the target repos' test commands need, installed in the image |
+| `docker-compose.clinic.yml` | Points the team at clinic-api instead of the sample site |
 | `Dockerfile`, `docker-compose.yml` | Runs ADK on Linux, serving port 8000 |
 | `workspace/agentic-ai-sdlc/` | The separate clone the agents work in. Git-ignored |
 | `data/feedback.db` | The feedback store. Git-ignored |
@@ -36,13 +38,33 @@ What is verified right now: [../docs/STATE.md](../docs/STATE.md).
 
 ## The target repository
 
-For now the team works on this repository and opens pull requests here. The root
-`.agent.json` limits what that means:
-- it may edit only `mvp/sample_site/`, and may not touch that folder's tests;
-- the only command it can run is the sample site's test command.
+There are two targets. Each is a separate clone under `workspace/`, with its own
+`.agent.json`.
 
-To point it at another project, set `TARGET_REPO` and `GITHUB_REPO`, and give that
-project its own `.agent.json`.
+**The sample site** (the default, `docker compose up`). The team works on a clone of this
+repository. The root `.agent.json` lets it edit only `mvp/sample_site/`, never that
+folder's tests, and run only the sample site's test command.
+
+**clinic-api**, the demo API (`workspace/clinic-api/`). A FastAPI service for a vet clinic,
+with pets and appointments, a pytest suite and an architecture document with ADRs. Its
+`.agent.json`:
+- lets the team edit `app/` and add new test files, but not change existing tests, the
+  check script, CI, the dependency files or the config itself;
+- makes the test command `python scripts/check.py` (pytest, then ruff), with a JUnit
+  report, so every run shows which tests passed and failed;
+- lets the Architecture agent write `docs/architecture.md` and `docs/adr/*.md`.
+
+Switch to it with the override file, and back with a plain `up`:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.clinic.yml up -d --build
+```
+
+Its test dependencies are in `target-requirements.txt`, which the image installs, because
+`run_tests` runs a target's test command inside the container.
+
+To point the team at any other project, set `TARGET_REPO` and `GITHUB_REPO`, give that
+project its own `.agent.json`, and add what its tests need to the image.
 
 ## Tests
 

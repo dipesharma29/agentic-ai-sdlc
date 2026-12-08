@@ -240,7 +240,11 @@ The tools know nothing about any language. Each target repo carries:
 - For Java, `test_command` becomes `["./mvnw", "-q", "test"]`; for Node, `["npm", "test"]`.
   The agent code does not change. This is the whole claim to being language-agnostic.
 
-**Two of these files exist, and they are not the same thing:**
+**A second target, `clinic-api`**, is a FastAPI service with its own repository (a clone
+at `mvp/workspace/clinic-api/`). Its `.agent.json` sets `test_report` and `doc_paths`, so it
+exercises every key above. Nothing in the tools knows it is Python or FastAPI.
+
+**This repo holds two of these files, and they are not the same thing:**
 
 - `/.agent.json` is **active**. It is used because `TARGET_REPO` is the whole repo clone,
   and it scopes the agents to `mvp/sample_site/`.
@@ -329,8 +333,11 @@ mvp/
   sample_site/              practice target: HTML, CSS, its own tests
   call_agent.py             REST client: send a task, answer either gate
   run_report.py             one run's audit trail as a Markdown report
-  Dockerfile                python:3.12-slim + git + ADK
+  Dockerfile                python:3.12-slim + git + ADK + the targets' test dependencies
+  requirements.txt          the team: ADK and ruff
+  target-requirements.txt   what the target repos' test commands need (clinic-api: pytest)
   docker-compose.yml        service dev-team; mounts the repo at /app
+  docker-compose.clinic.yml override: point the team at workspace/clinic-api
   secrets/  data/  workspace/  runs/   key, feedback DB, the agents' clone, audit trails
                             (all git-ignored)
 .github/workflows/ci.yml    lint and the test suite

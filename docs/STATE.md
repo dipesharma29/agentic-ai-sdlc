@@ -1,8 +1,8 @@
 # Project state
 
-**Last updated:** 8 December 2026 (branch `feat/day3-architecture-traceability`: the
-Architecture agent, the audit trail and per-test results. Not pushed yet. Everything
-before it, up to the `poc/` → `mvp/` rename, is merged to `main` as pull request #7)
+**Last updated:** 8 December 2026 (branch `feat/day4-clinic-api`, on top of
+`feat/day3-architecture-traceability`, which is open as pull request #8: the demo API
+target. Everything up to the `poc/` → `mvp/` rename is merged to `main` as pull request #7)
 
 What is true right now. Where something is unproven, this file says so.
 Read it before resuming work, and trust it over the READMEs.
@@ -31,10 +31,12 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, `gemini-3.5-flash` and `gemini-embedding-001`, location `global`, all answer |
 | GitHub token | Authenticates; has push access, so the team can branch and open pull requests |
-| Test suite | 155 tests, all passing: `python -m unittest discover -s mvp/tests -q`. See the breakdown below |
-| Guardrails (76) | 6 cover per-test results: a JUnit report is read into passed, failed and skipped tests; a stale report from an earlier run is deleted first; a missing, oversized or broken report is a note, never an error; the report path cannot leave the repo or sit in `.git/`. 8 cover `write_doc`: only `.md` files matching `doc_paths`, never `.agent.json` or a protected path, only on an `agent/*` branch, and nothing at all when `doc_paths` is not set. Earlier: | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
+| Test suite | 156 tests, all passing: `python -m unittest discover -s mvp/tests -q`. See the breakdown below |
+| Guardrails (77) | 1 covers search skipping tool caches such as `.pytest_cache`. 6 cover per-test results: a JUnit report is read into passed, failed and skipped tests; a stale report from an earlier run is deleted first; a missing, oversized or broken report is a note, never an error; the report path cannot leave the repo or sit in `.git/`. 8 cover `write_doc`: only `.md` files matching `doc_paths`, never `.agent.json` or a protected path, only on an `agent/*` branch, and nothing at all when `doc_paths` is not set. Earlier: | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
 | Gate logic (15), feedback store (25), code index (25), audit trail (14) | All standard library, run in CI with nothing installed. The audit tests cover redaction (secret keys at any depth, token-shaped values, private keys, known secret values inside text, size caps), one file per session with ids that cannot escape the folder, a write failure that never raises, and the run report |
 | Audit trail, live | 8 December 2026, session `s-5e506f93`, task "Add a Contact page". `mvp/runs/s-5e506f93.jsonl` recorded the run start with the task, each agent's start and end with its duration, 12 tool calls with arguments, status and duration, and 13 model calls. A search for the GitHub token, `ghp_`, `github_pat_`, the key file name and `BEGIN PRIVATE` found nothing. **It also found a bug:** the redactor treated `prompt_tokens` and `output_tokens` as secrets and masked the counts. Fixed, with a test; the report now tolerates masked counts in older trails. `python run_report.py s-5e506f93` renders the report. The run is paused at the story gate; the Architecture agent has not run live yet |
+| clinic-api | 8 December 2026, in the container: `python scripts/check.py` passes 21 tests and ruff, and writes `reports/junit.xml`. Through the team's own tools: `run_tests` returned 21 of 21 per test; editing a committed test, `.agent.json`, `requirements.txt` or anything in `scripts/` was refused; creating a new test and then editing it, and editing `app/`, were allowed; `write_doc` refused `app/notes.md` and `.agent.json` and wrote `docs/adr/0003-x.md`. With one assertion broken, `run_tests` named `tests.test_pets::test_health` as the failure. That branch was then deleted |
+| clinic-api live run | 8 December 2026, session `s-12f73d5a`, task "list a pet's upcoming appointments, optionally limited to a date range, with validation, and a 404 for unknown pets". `semantic_search` indexed the repo (71 chunks). Code Analysis read the store, routers, tests and architecture doc, and submitted a sound story: `GET /pets/{pet_id}/appointments/upcoming`, 404, `from`/`to` with 422 on bad input, docs updated. The run is paused at the story gate. **Two findings:** `search_code` returned hits from `.pytest_cache/` (fixed: tool caches are skipped, with a test); Code Analysis left its own reasoning ("Wait, let's check…") in the analysis text (not fixed) |
 | Architecture agent wiring | 8 December 2026, in the container: the app loads with sub-agents `orchestrator`, `define_story`, `architecture`, `build_and_verify` and the `audit` plugin |
 | Story gate, live | 7 December 2026, task "Add a Microchipping service at 1500 rupees". Code Analysis submitted a story and the run paused. Sent back with a comment, the story was revised (new acceptance criterion, out-of-scope line) and resubmitted. Approved, the build loop ran. At the PR gate it was rejected, so nothing was pushed. All three decisions were saved to the feedback store with run id, commit and models. No further round ran after the rejection |
 | PR gate resume | Approving resumes at Code Review, inside the loop, and the loop then ends: no Coding or Testing round ran, and there was one local commit. Run on 7 December 2026 with the GitHub token blanked, after the Reporter was folded into Code Review |
@@ -109,7 +111,12 @@ Each row below was checked by executing something, not by reading the code.
     `data/services.json` by `build.py`, using the price rules in `pricing.py`.
   - `run_checks.py` builds the page and then runs every test. It is the test command, and
     it is protected like `tests/`.
-- **Docker.** `python:3.12-slim` plus git, serving ADK on port 8000. The compose service
+- **clinic-api** (`mvp/workspace/clinic-api/`, its own repository). The demo target: a
+  FastAPI service with pets and appointments, 21 pytest tests, ruff, CI, an architecture
+  document and two ADRs. Its `.agent.json` sets `test_report` and `doc_paths`.
+  `docker-compose.clinic.yml` points the team at it.
+- **Docker.** `python:3.12-slim` plus git, serving ADK on port 8000. It also installs
+  `target-requirements.txt`, what the targets' tests need (for clinic-api, pytest). The compose service
   is `dev-team`, and the container is `mvp-dev-team-1`.
 - **CI.** `.github/workflows/ci.yml` runs lint and the test suite on every push and pull
   request.
@@ -140,13 +147,16 @@ Each row below was checked by executing something, not by reading the code.
    written by us. It shows the plumbing and a signal, not a benchmark.
 6. **Model retry has only recovered from a faked 429**, not yet from a real one.
 7. **The Architecture agent has not run live.** Its wiring and `write_doc` guardrails are
-   tested, but no run has yet reached it. `doc_paths` and the sample site's architecture
-   documents exist only on this branch, and the agents branch from `origin/main`, so a
-   live run writes documents only once this branch is merged. Until then `write_doc`
-   refuses, by design.
-8. **Per-test results have not run live.** The sample site writes no JUnit report, so
-   only the unit tests exercise it. The API repo planned for the demo will.
-9. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
+   tested, but no run has yet reached it. On clinic-api everything it needs is in place, so
+   approving the paused run `s-12f73d5a` reaches it next. On the sample site, `doc_paths`
+   reaches the agents' clone only once pull request #8 is merged.
+8. **Per-test results have run only through direct tool calls**, on clinic-api, not yet
+   inside a full agent run.
+9. **clinic-api exists only on this machine.** Its GitHub repository is not created yet,
+   so no run can open a pull request there, and `mvp/workspace/` is git-ignored, so the
+   only copy is the local repository's own history.
+10. **No full run on clinic-api yet.** The first stopped at the story gate.
+11. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 
 ---
