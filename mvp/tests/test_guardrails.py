@@ -1,4 +1,4 @@
-"""Guardrail tests for the Fix Agent's tools.
+"""Guardrail tests for the dev team's tools (mvp/dev_team/tools.py).
 
 Every test here tries to do something the agent must not be able to do, and
 asserts that the tool refuses. A passing suite is the evidence that a refactor
@@ -8,16 +8,17 @@ The tools read ``TARGET_REPO`` once, at import time, so each test builds a
 throwaway git repository and loads the module fresh against it.
 
 ``tools.py`` is loaded straight from its path rather than through the
-``fix_agent`` package, whose ``__init__`` pulls in ADK. That keeps the suite
+``dev_team`` package, whose ``__init__`` pulls in ADK. That keeps the suite
 runnable with nothing installed, and makes the "standard library only" rule in
 AGENTS.md something these tests enforce rather than something a comment claims.
 
 Run from the repository root::
 
-    python -m unittest discover -s poc/tests -q
+    python -m unittest discover -s mvp/tests -q
 """
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -25,12 +26,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-TOOLS_PATH = Path(__file__).resolve().parents[1] / "fix_agent" / "tools.py"
+TOOLS_PATH = Path(__file__).resolve().parents[1] / "dev_team" / "tools.py"
 
 
 def load_tools():
-    """Import poc/fix_agent/tools.py fresh, so it re-reads TARGET_REPO."""
-    spec = importlib.util.spec_from_file_location("fix_agent_tools_under_test", TOOLS_PATH)
+    """Import mvp/dev_team/tools.py fresh, so it re-reads TARGET_REPO."""
+    spec = importlib.util.spec_from_file_location("dev_team_tools_under_test", TOOLS_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -52,7 +53,7 @@ class GuardrailTest(unittest.TestCase):
     """Base: a disposable repo, with the tools module pointed at it."""
 
     def setUp(self) -> None:
-        self.repo = Path(tempfile.mkdtemp(prefix="fix-agent-guardrail-")).resolve()
+        self.repo = Path(tempfile.mkdtemp(prefix="dev-team-guardrail-")).resolve()
         self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
 
         (self.repo / "src" / "tests").mkdir(parents=True)
@@ -443,6 +444,129 @@ class ReviewSeesEverything(GuardrailTest):
         self.assertTrue(result.get("committed_locally"), result)
         tracked = git(self.repo, "ls-files").stdout.split()
         self.assertIn("src/tests/test_new.py", tracked)
+
+
+class SecretsStayWithTheAgent(GuardrailTest):
+    """The repo's own code (its tests) never sees the agent's credentials, and the token
+    never appears in a command line."""
+
+    SPY = ("import os, json; json.dump({k: os.environ.get(k) for k in "
+           "['GITHUB_TOKEN', 'GOOGLE_APPLICATION_CREDENTIALS', 'JAVA_HOME', 'PATH']}, "
+           "open('env.json', 'w'))")
+
+    def run_spy(self, extra_config: str = "") -> dict:
+        (self.repo / ".agent.json").write_text(
+            json.dumps({"test_command": ["python", "-c", self.SPY], "protected_paths": []})[:-1]
+            + extra_config + "}", encoding="utf-8")
+        result = self.tools.run_tests()
+        self.assertEqual(result["status"], "passed", result)
+        return json.loads((self.repo / "env.json").read_text(encoding="utf-8"))
+
+    def setUp(self) -> None:
+        super().setUp()
+        for key in ("GOOGLE_APPLICATION_CREDENTIALS", "JAVA_HOME"):
+            self._saved_env.setdefault(key, os.environ.get(key))
+        os.environ["GITHUB_TOKEN"] = "ghp_secret_value"
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "/secret/key.json"
+        os.environ["JAVA_HOME"] = "/opt/jdk"
+
+    def test_tests_do_not_see_the_token_or_the_key(self):
+        seen = self.run_spy()
+        self.assertIsNone(seen["GITHUB_TOKEN"])
+        self.assertIsNone(seen["GOOGLE_APPLICATION_CREDENTIALS"])
+        self.assertIsNotNone(seen["PATH"])
+
+    def test_a_repo_can_allow_a_variable_it_needs(self):
+        self.assertEqual(self.run_spy(', "test_env": ["JAVA_HOME"]')["JAVA_HOME"], "/opt/jdk")
+
+    def test_a_repo_cannot_allow_a_secret(self):
+        seen = self.run_spy(', "test_env": ["GITHUB_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"]')
+        self.assertIsNone(seen["GITHUB_TOKEN"])
+        self.assertIsNone(seen["GOOGLE_APPLICATION_CREDENTIALS"])
+
+    def test_the_token_is_never_in_a_command_line(self):
+        os.environ["GITHUB_REPO"] = "example/repo"
+        calls = []
+        real_git = self.tools._git
+
+        def spy(*args, env=None):
+            calls.append((args, env))
+            if args and args[0] == "push":  # stop before the network
+                return subprocess.CompletedProcess(args, 1, "", "remote: denied ghp_secret_value")
+            return real_git(*args, env=env)
+
+        self.tools._git = spy
+        self.on_agent_branch()
+        self.tools.edit_file("src/page.html", "<p>unique line</p>", "<p>changed</p>")
+        result = self.tools.commit_and_open_pr("Change", "body")
+        self.assertEqual(result["status"], "error")
+        self.assertNotIn("ghp_secret_value", result["message"])
+        push_args, push_env = next(c for c in calls if c[0][0] == "push")
+        self.assertFalse(any("ghp_secret_value" in a for a in push_args), push_args)
+        self.assertIn("extraheader", push_env["GIT_CONFIG_KEY_0"])
+
+
+class LargeRepos(GuardrailTest):
+    """Tools stay correct when the repo is bigger than what one result can show."""
+
+    def test_search_finds_a_match_beyond_the_listing_cap(self):
+        gen = self.repo / "src" / "gen"
+        gen.mkdir()
+        for n in range(self.tools.MAX_LIST_FILES + 10):
+            (gen / f"f{n:04}.txt").write_text("filler\n", encoding="utf-8")
+        (gen / "zzz_last.txt").write_text("the needle is here\n", encoding="utf-8")
+        listing = self.tools.list_files()
+        self.assertTrue(listing["truncated"])
+        self.assertNotIn("src/gen/zzz_last.txt", listing["files"])
+        matches = self.tools.search_code("needle")["matches"]
+        self.assertTrue(any("zzz_last.txt" in m for m in matches), matches)
+
+    def test_read_file_pages_past_the_first_chunk(self):
+        (self.repo / "src" / "long.txt").write_text(
+            "".join(f"line {n}\n" for n in range(1, 1001)), encoding="utf-8")
+        first = self.tools.read_file("src/long.txt")
+        self.assertEqual(first["next_offset"], 401)
+        later = self.tools.read_file("src/long.txt", offset=950, limit=100)
+        self.assertIn("line 1000", later["content"])
+        self.assertNotIn("next_offset", later)
+
+    def test_show_changes_keeps_the_start_of_a_large_diff(self):
+        self.on_agent_branch()
+        self.tools.edit_file("src/page.html", "<p>hello</p>", "<p>FIRST CHANGE</p>")
+        self.tools.create_file("src/zz_big.txt", "x" * (self.tools.MAX_DIFF_CHARS + 500) + "\n")
+        changes = self.tools.show_changes()
+        self.assertTrue(changes["truncated"])
+        self.assertIn("FIRST CHANGE", changes["diff"])
+        self.assertIn("src/zz_big.txt", changes["files"])
+
+
+class FreshBase(GuardrailTest):
+    """create_branch starts from the remote's latest base, not a stale local copy."""
+
+    def test_branch_includes_a_commit_made_on_the_remote_after_cloning(self):
+        origin = Path(tempfile.mkdtemp(prefix="fix-agent-origin-")).resolve()
+        other = Path(tempfile.mkdtemp(prefix="fix-agent-other-")).resolve()
+        self.addCleanup(shutil.rmtree, origin, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        git(origin, "init", "--quiet", "--bare", "-b", "main")
+        git(self.repo, "remote", "add", "origin", str(origin))
+        git(self.repo, "push", "--quiet", "origin", "main")
+        git(other, "clone", "--quiet", str(origin), ".")
+        git(other, "config", "user.email", "test@example.invalid")
+        git(other, "config", "user.name", "Someone Else")
+        (other / "merged.txt").write_text("merged meanwhile\n", encoding="utf-8")
+        git(other, "add", "-A")
+        git(other, "commit", "--quiet", "-m", "merged meanwhile")
+        git(other, "push", "--quiet", "origin", "main")
+
+        result = self.tools.create_branch("fresh")
+        self.assertEqual(result["base"], "origin/main", result)
+        self.assertTrue((self.repo / "merged.txt").exists())
+
+    def test_without_a_remote_it_still_branches(self):
+        result = self.tools.create_branch("local-only")
+        self.assertEqual(result["status"], "success", result)
+        self.assertEqual(result["base"], "main")
 
 
 if __name__ == "__main__":

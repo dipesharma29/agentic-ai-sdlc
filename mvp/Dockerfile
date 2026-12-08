@@ -1,10 +1,10 @@
-# Fix Agent POC: ADK in Linux (avoids Windows Smart App Control blocking ADK's packages).
+# AI SDLC MVP: ADK in Linux (avoids Windows Smart App Control blocking ADK's packages).
 # Add language toolchains here when the agent targets other repos (e.g. a JDK for Java).
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/* \
     && git config --global --add safe.directory '*'
-WORKDIR /app/poc
+WORKDIR /app/mvp
 COPY requirements.txt .
 RUN pip install --no-cache-dir --root-user-action=ignore -r requirements.txt
 EXPOSE 8000

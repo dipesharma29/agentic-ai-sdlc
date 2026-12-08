@@ -1,6 +1,6 @@
 # ARCHITECTURE
 
-How the Fix Agent is put together, and why each piece is shaped the way it is.
+How the dev team is put together, and why each piece is shaped the way it is.
 For current status see [STATE.md](STATE.md); for working rules see [AGENTS.md](../AGENTS.md).
 
 ---
@@ -8,46 +8,77 @@ For current status see [STATE.md](STATE.md); for working rules see [AGENTS.md](.
 ## 1. The shape
 
 ```
-  you ──POST /run──► ADK server (Docker, :8000)
+  you ──POST /run──► ADK server (Docker, :8000), app "dev_team"
                           │
                           ▼
-                     fix_agent  ── Gemini on Vertex AI
-                          │
-                          ▼  (9 tools, all guarded)
-          poc/workspace/agentic-ai-sdlc   ← a separate clone
-                          │
-         branch agent/* → edit → run tests → show diff
-                          │
-                   [ HUMAN CONFIRMS ]
+  SequentialAgent "dev_team"  (order fixed in code)
+   1. orchestrator     plan + create_branch (agent/* guaranteed)   → state "plan"
+   2. LoopAgent "define_story", at most 2 rounds
+        code_analysis  root causes, baseline tests, user story     → state "analysis"
+                       submit_story  [HUMAN GATE 1: the story]
+   3. LoopAgent "build_and_verify", at most 2 rounds
+        coding         implements                                   → state "implementation"
+        testing        runs the suite, adds NEW tests only          → state "test_report"
+        code_review    approves or sends back; if approved, (flash) → state "review"
+                       commit_and_open_pr  [HUMAN GATE 2: the PR]
                           │
                           ▼
               push + open PR ──► a human reviews and merges
+
+  every human decision at either gate ──► feedback store (SQLite) ──► lessons for the next run
 ```
 
-**One agent.** Not a planner plus a coder plus a tester. The brief asked for one, and one
-is also the honest unit of evaluation: if it fails, the failure has one address.
-`fix_agent` stays that way. The multi-agent version, `dev_team`, reuses the same tools and
-guardrails and is described in [section 8](#8-the-multi-agent-team-dev_team).
-
 **Two processes, one repo.** The container edits a *separate clone* at
-`poc/workspace/agentic-ai-sdlc/`, not the working tree you have open. The agent cannot
-disturb the files you are editing, and its `git status` is its own.
+`mvp/workspace/agentic-ai-sdlc/`, not the working tree you have open. The agents cannot
+disturb the files you are editing, and their `git status` is their own.
+
+**The order is code.** `SequentialAgent` and `LoopAgent` fix who runs when and how many
+retries there are. No model decides it, so it can be audited and capped.
+
+A single-agent version (`fix_agent`, with all the tools in one agent) was the POC. It was
+removed on 8 December 2026; its tools and guardrails live on, unchanged, in
+`mvp/dev_team/tools.py`.
 
 ---
 
-## 2. The nine tools
+## 2. Who can do what
+
+Every agent uses the guarded tools in `mvp/dev_team/tools.py`. What each agent can do is
+set by the tools it is constructed with, not by its instructions:
+
+| Agent | read, search | `edit_file` | `create_file` | `run_tests` | `show_changes` | `create_branch` | gate tool |
+|---|---|---|---|---|---|---|---|
+| orchestrator | ✅ | — | — | — | — | ✅ | — |
+| code_analysis | ✅ | — | — | ✅ | — | — | `submit_story` |
+| coding | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
+| testing | ✅ | own new tests only (`edit_new_test`) | ✅ new files only | ✅ | — | — | — |
+| code_review | ✅ | — | — | ✅ | ✅ | — | `commit_and_open_pr` |
+
+So:
+- whoever writes code never approves it;
+- the Testing agent cannot weaken an existing test;
+- only Code Review can reach GitHub.
+
+"Read, search" is `list_files`, `search_code`, `semantic_search` and `read_file`. A
+Reporter agent once opened the pull request; it was folded into Code Review, which already
+has the whole picture.
+
+---
+
+## 3. The tools
 
 | Tool | Does | Refuses |
 |---|---|---|
-| `list_files` | repo tree, skipping `.git`, `node_modules`, build dirs | paths outside the repo |
-| `search_code` | keyword hits, ranked by how many words match | an empty query |
-| `read_file` | first 400 lines, numbered | paths outside the repo |
+| `list_files` | repo tree, skipping `.git`, `node_modules`, build dirs; 500 at a time, with `truncated` | paths outside the repo |
+| `search_code` | exact keyword hits across **every** file, ranked by how many words match | an empty query |
+| `semantic_search` | code by meaning: hybrid BM25 + embeddings (section 6) | an empty query; any failure returns an error pointing to `search_code` |
+| `read_file` | 400 numbered lines at a time; `offset` and `next_offset` page through longer files | paths outside the repo |
 | `edit_file` | one exact find-and-replace | matches ≠ 1; protected or non-editable paths; no `agent/` branch |
 | `create_file` | a new file | overwriting an existing file; same path rules |
 | `edit_new_test` | `edit_file`, limited to a test file created in this run | anything not matching `creatable_paths`, or already in `HEAD` |
-| `run_tests` | **only** the repo's `test_command` | anything else; times out at 300s |
-| `create_branch` | `agent/<slug>` from `BASE_BRANCH` | a dirty working tree |
-| `show_changes` | the uncommitted diff | — |
+| `run_tests` | **only** the repo's `test_command`, with an allow-listed environment | anything else; times out at 300s |
+| `create_branch` | `agent/<slug>` from a freshly fetched `origin/<BASE_BRANCH>` | a dirty working tree |
+| `show_changes` | files, stat and the diff, head first, including new files, with a `truncated` flag | — |
 | `commit_and_open_pr` | commit, push, open PR | not on `agent/*`; nothing to commit |
 
 Every one returns a dict and never raises. The model reads `message` and corrects itself;
@@ -55,76 +86,153 @@ an exception would just end the turn.
 
 ---
 
-## 3. Where the authority sits
+## 4. Where the authority sits
 
-The model chooses *what* to do. It cannot widen *what is possible*. Five limits, all in
-`poc/fix_agent/tools.py`:
+The model chooses *what* to do. It cannot widen *what is possible*. In
+`mvp/dev_team/tools.py`:
 
 1. **Containment.** `_inside_repo` resolves the path and refuses anything that is not under
-   `REPO`. `.resolve()` first, so `..` and symlinks are collapsed before the check.
+   `REPO`. `.resolve()` comes first, so `..` and symlinks are collapsed before the check.
 2. **Editable paths.** If `.agent.json` sets `editable_paths`, everything else is read-only.
-   The root config sets `poc/sample_site/`, so the agent can read this whole repo and change
-   almost none of it.
+   The root config sets `mvp/sample_site/`, so the agents can read this whole repo and
+   change almost none of it.
 3. **Protected paths.** `.agent.json` itself, the sandbox's `tests/`, `.github/`, `.git/`.
-   `.git/` is `HARD_PROTECTED` in code, regardless of config, and nothing can relax it.
-   **Creatable paths** are the one exception for the rest: `create_file` may add a *new*
-   file matching a `creatable_paths` glob inside a protected folder, so a feature can add
-   tests, while `edit_file` still refuses every existing test. Globs are anchored and `*`
-   does not cross a `/`. A file that already exists is never covered by `create_file`.
-   Once created, that file may be edited while it is **not in `HEAD`**, so an agent can fix
-   a lint error in a test it wrote itself. A committed test can never be edited.
+   - `.git/` is `HARD_PROTECTED` in code, regardless of config, and nothing can relax it.
+   - **Creatable paths** are the one exception: `create_file` may add a *new* file matching
+     a `creatable_paths` glob inside a protected folder, so a feature can add tests.
+     `edit_file` still refuses every existing test.
+   - Globs are anchored, and `*` does not cross a `/`.
+   - A created file may be edited while it is **not in `HEAD`**, so an agent can fix a lint
+     error in a test it wrote. A committed test can never be edited.
 4. **Exact, unique edits.** `old_text` must appear exactly once. A model quoting from memory
-   is refused rather than guessed at, and an ambiguous anchor cannot silently hit the wrong
-   line.
+   is refused rather than guessed at.
 5. **Branch discipline.** No edit happens unless the branch starts with `agent/`, and there
    is no merge tool at all.
+6. **One command, no secrets.** `run_tests` executes the list in `test_command` with
+   `subprocess.run`: a list, so no shell, so nothing to inject into.
+   - It runs with an allow-listed environment, so the target repo's own code never sees
+     `GITHUB_TOKEN` or the key path.
+   - A repo can allow more variables with `test_env` (e.g. `JAVA_HOME`); secrets stay
+     refused even then.
+7. **The token stays out of sight.** `git push` and `fetch` get the token as an HTTP header
+   through `GIT_CONFIG_*` environment variables, never in a command line or a URL.
 
-**One command exists.** `run_tests` executes the list in `test_command` with
-`subprocess.run` — a list, so no shell, so nothing to inject into. It is the only command
-the agent can cause to run.
+In `mvp/dev_team/gates.py` and `review_tools.py`:
 
-Each of those six is covered by `poc/tests/test_guardrails.py`, which attempts the
-forbidden action and asserts the refusal. That matters more than it sounds: a guardrail
-is only load-bearing while it still works, and reading the code is not evidence that it
-does. The suite runs in CI on every push.
+8. **No code change without an approved story.** Coding, Testing and Code Review each have
+   a `before_agent_callback` that skips the agent unless a human approved the story.
+9. **No approval while tests fail.** `approve_changes` re-runs the suite and refuses.
+10. **No PR without approval.** A `before_tool_callback` on Code Review blocks
+    `commit_and_open_pr` unless `approve_changes` succeeded in this run.
+11. **A run starts clean.** The Orchestrator clears the previous run's verdicts when a run
+    starts, and it never runs on a resume. After it, the work is on an `agent/` branch, or
+    the run stops.
 
-### The human gate
-
-`commit_and_open_pr` is wrapped in `FunctionTool(..., require_confirmation=True)`. ADK
-emits an `adk_request_confirmation` call and stops. Nothing leaves the machine until a
-human answers — in the chat UI, or as a `functionResponse` with `{"confirmed": true}`
-from `call_agent.py --approve`.
-
-That is the only outward-facing tool, so that is the only gate needed.
+Each limit is covered by a test in `mvp/tests/` that attempts the forbidden action and
+asserts the refusal. The gate decisions themselves live in `gate_logic.py`, standard
+library only, so CI tests them without ADK. A guardrail is only load-bearing while it
+still works, and reading the code is not evidence that it does.
 
 ---
 
-## 4. Why `.agent.json`
+## 5. The human gates and the feedback store
+
+**Gate 1, the story.**
+- Code Analysis calls `submit_story(user_story, acceptance_criteria, out_of_scope)`. The
+  tool calls `tool_context.request_confirmation(hint, payload)` and the run pauses. The
+  hint carries the whole story.
+- The human answers in one of four ways:
+
+| Human answer | Verdict | What happens |
+|---|---|---|
+| approve | `approved` | the story becomes `approved_story`, the requirement of record for every later agent |
+| approve with `edited_story` | `approved` | the edited text becomes `approved_story` |
+| reject with a `comment` | `changes_requested` | Code Analysis revises and resubmits (at most 2 rounds) |
+| reject with no comment | `rejected` | the run stops; nothing is changed |
+
+**Gate 2, the pull request.**
+- `commit_and_open_pr` is wrapped in `FunctionTool(..., require_confirmation=True)`. ADK
+  emits `adk_request_confirmation` and stops. Nothing leaves the machine until a human
+  answers.
+- An `after_tool_callback` only records the answer; it never changes the result.
+
+Both gates are answered in the chat UI, or with `call_agent.py --approve | --reject`, which
+can add `--comment` and `--edit`.
+
+**The feedback store** (`mvp/feedback/`):
+- Every decision at either gate is saved: repo, stage, verdict, comment, story, run id,
+  commit and models.
+- It is a local SQLite file (`mvp/data/feedback.db`, git-ignored) behind a `FeedbackStore`
+  interface.
+- Each row is shaped as a Firestore document, with an `id`, indexed fields and one JSON
+  `data` column. `python -m feedback.export` writes JSONL, so moving to Firestore is an
+  adapter plus an import, not a rewrite.
+
+**Lessons.**
+- When a run starts, the most relevant past comments for the same repository are loaded
+  into state `lessons`.
+- The Orchestrator and Code Analysis read them.
+- This is retrieval of past human decisions, not model training.
+
+**Why resumability is on.**
+- `dev_team` exposes an ADK `App` with `ResumabilityConfig(is_resumable=True)`. Answering
+  a gate resumes at the agent that paused, inside its loop, instead of restarting from the
+  Orchestrator.
+- Each loop is ended by an `after_agent_callback` (`end_story_loop`,
+  `end_loop_if_approved`), not by the tool. The agent's turn continues after the pause, and
+  `LoopAgent` forgets an escalation made before a pause.
+
+---
+
+## 6. Code search
+
+Agents have two search tools, because they answer different questions:
+
+- `search_code` finds **exact words**, for identifiers and strings.
+- `semantic_search` finds **meaning**, for questions like "where is the member discount
+  applied".
+
+`semantic_search` runs on `mvp/code_index/`:
+
+1. **Chunking.**
+   - Python is split with `ast` into functions and classes.
+   - Other text is split into 60-line windows with a 10-line overlap.
+2. **Two rankings.**
+   - BM25 over identifier-aware tokens (`camelCase` and `snake_case` are split).
+   - Cosine similarity to `gemini-embedding-001` vectors.
+3. **Fusion.** Reciprocal Rank Fusion (k = 60) combines them.
+4. **Cache.** One sqlite file per repository under `mvp/workspace/.index/`.
+   - It holds a chunk snapshot per commit, and one vector per chunk hash.
+   - Unchanged code is never embedded twice, and uncommitted edits are rescanned.
+
+**Measured, not assumed:** `docker exec mvp-dev-team-1 python -m code_index.eval` gives
+recall@5 over a fixed query set (results in STATE.md).
+
+---
+
+## 7. Why `.agent.json`
 
 The tools know nothing about any language. Each target repo carries:
 
 ```json
 {
-  "test_command": ["python", "poc/sample_site/run_checks.py"],
-  "editable_paths": ["poc/sample_site/"],
-  "protected_paths": [".agent.json", "poc/sample_site/.agent.json", "poc/sample_site/tests/",
-                      "poc/sample_site/run_checks.py", ".github/", ".git/"],
-  "creatable_paths": ["poc/sample_site/tests/test_*.py"]
+  "test_command": ["python", "mvp/sample_site/run_checks.py"],
+  "editable_paths": ["mvp/sample_site/"],
+  "protected_paths": [".agent.json", "mvp/sample_site/.agent.json", "mvp/sample_site/tests/",
+                      "mvp/sample_site/run_checks.py", ".github/", ".git/"],
+  "creatable_paths": ["mvp/sample_site/tests/test_*.py"]
 }
 ```
 
-`creatable_paths` is optional. The pattern names the test-file convention, so that
-framework knowledge lives in the target repo's config and not in the tools.
+- `creatable_paths` and `test_env` are optional.
+- For Java, `test_command` becomes `["./mvnw", "-q", "test"]`; for Node, `["npm", "test"]`.
+  The agent code does not change. This is the whole claim to being language-agnostic.
 
-For Java that becomes `["./mvnw", "-q", "test"]`; for Node, `["npm", "test"]`. The agent
-code does not change. This is the whole claim to being language-agnostic, and it is the
-reason the design survives pointing at spring-petclinic later.
+**Two of these files exist, and they are not the same thing:**
 
-**Two of these files exist and they are not the same thing:**
-
-- `/.agent.json` — **active**. Used because `TARGET_REPO` is the whole repo clone. It scopes
-  the agent to `poc/sample_site/` and runs the sandbox's tests from the repo root.
-- `/poc/sample_site/.agent.json` — a **template**, for when the sample site is lifted out
+- `/.agent.json` is **active**. It is used because `TARGET_REPO` is the whole repo clone,
+  and it scopes the agents to `mvp/sample_site/`.
+- `/mvp/sample_site/.agent.json` is a **template**, for when the sample site is lifted out
   into its own repo. Nothing reads it today.
 
 **A target repo's `.agent.json` must protect itself.** `test_command` is executed verbatim,
@@ -133,134 +241,83 @@ outside `editable_paths`. The root config does both.
 
 ---
 
-## 5. Decisions worth knowing
+## 8. Decisions worth knowing
 
 **ADK runs in Docker, not a venv.** Windows Smart App Control blocks the compiled packages
-ADK needs on this machine. Linux containers are unaffected. The container also gives the
-agent a clean `git` and a predictable path layout (`/app` = repo root).
+ADK needs on this machine; Linux containers are unaffected. The container also gives a
+clean `git` and a predictable layout (`/app` is the repo root).
 
-**The agent targets a clone, not the working tree.** Otherwise its `create_branch` would
-fight whatever you have checked out, and its "dirty working tree" check would trip on your
-edits.
+**The agents target a clone, not the working tree.** Otherwise `create_branch` would fight
+whatever you have checked out. Branching from a freshly fetched `origin/<base>` also keeps
+that clone from going stale.
 
-**Edits are find-and-replace, not diffs.** A model-written diff has to be *applied* — fuzzy
-matching, offset repair, silent partial application. An exact anchor either matches once or
-is refused, and the failure is loud.
+**Edits are find-and-replace, not diffs.** A model-written diff has to be *applied*: fuzzy
+matching, offset repair, silent partial application. An exact anchor either matches once
+or is refused, and the failure is loud.
 
-**No RAG, no vector store.** `search_code` is keyword ranking over the repo. For a 30-file
-sandbox that is not a compromise, and nothing yet shows it failing on a real repo. Add one
-when it demonstrably falls short, not before.
-
-**ADK is pinned** (`google-adk==2.15.0`). The confirmation mechanism and the REST shapes
-`call_agent.py` depends on are version-sensitive.
-
----
-
-## 6. Layout
-
-```
-.agent.json              active guardrail config (what may be edited, how to test)
-poc/
-  fix_agent/agent.py     the ADK agent: model, instruction, tool list, human gate
-  fix_agent/tools.py     the 9 tools and every guardrail. Stdlib only
-  fix_agent/.env         settings — the only file compose reads (git-ignored)
-  fix_agent_flash/       the same agent on gemini-3.5-flash, for comparison
-  dev_team/agent.py      the multi-agent team: six agents, the spine, resumable App
-  dev_team/prompts.py    the six instructions
-  dev_team/review_tools.py  approve / request changes, and the "no PR without approval" rule
-  tests/                 guardrail tests: try the attack, assert the refusal
-  sample_site/           practice target: HTML, CSS, its own tests
-  notebooks/             the same demonstration in Google Colab
-  secrets/               service-account key (git-ignored)
-  workspace/             the clone the agent edits (git-ignored)
-  call_agent.py          REST client: send a task, approve or reject
-  Dockerfile             python:3.12-slim + git + ADK
-  docker-compose.yml     mounts the repo at /app, reads fix_agent/.env
-.github/workflows/ci.yml       lint and the guardrail suite
-pyproject.toml                 lint configuration
-docs/POC_Fix_Agent_Design.md   the design record this was built from
-prototype/               PARKED: the Requirements Agent
-```
-
----
-
-## 7. Deliberately not built
-
-| Not built | Why not |
-|---|---|
-| Vector store / RAG | Keyword search has not failed yet |
-| Merge capability | A human merges. There is no code path to merge, by design |
-| Jira in the Fix Agent loop | Explicitly out of scope for the POC |
-| An LLM that chooses the order of agents | The order and retry cap are code (section 8). A model deciding them could not be audited or capped |
-
-Each is reasonable to add once something needs it. Adding them now would be guessing.
-A multi-agent team was on this list; it is now built as `dev_team` (section 8), with
-`fix_agent` kept as the single-agent baseline.
-
----
-
-## 8. The multi-agent team (`dev_team`)
-
-```
-  Developer task
-        │
-        ▼
-  SequentialAgent "dev_team"  (order fixed in code)
-   1. orchestrator    plan + create_branch                  → state "plan"
-   2. code_analysis   root causes, baseline tests, read-only → state "analysis"
-   3. LoopAgent "build_and_verify", at most 2 rounds
-        coding        implements                     (flash-lite) → state "implementation"
-        testing       runs suite, adds NEW tests only            → state "test_report"
-        code_review   approves (ends loop) or sends back         → state "review"
-   4. reporter        commit_and_open_pr  [HUMAN GATE]
-        │
-        ▼
-  Pull request → a human reviews and merges
-```
-
-**Same tools, divided.** Every agent uses the guarded tools in `poc/fix_agent/tools.py`.
-What each agent can do is set by the tools it is constructed with:
-
-| Agent | read | `edit_file` | `create_file` | `run_tests` | `show_changes` | `create_branch` | `commit_and_open_pr` |
-|---|---|---|---|---|---|---|---|
-| orchestrator | ✅ | — | — | — | — | ✅ | — |
-| code_analysis | ✅ | — | — | ✅ | — | — | — |
-| coding | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
-| testing | ✅ | own new tests only (`edit_new_test`) | ✅ new files only | ✅ | — | — | — |
-| code_review | ✅ | — | — | ✅ | ✅ | — | — |
-| reporter | — | — | — | — | ✅ | — | ✅ gated |
-
-So whoever writes code never approves it, the Testing agent cannot weaken an existing test,
-and only the Reporter can reach GitHub.
-
-**Two more rules, in code** (`poc/dev_team/review_tools.py`):
-
-- `approve_changes` re-runs the test suite and refuses to approve while it fails.
-- A `before_tool_callback` on the Reporter blocks `commit_and_open_pr` unless the Code
-  Review agent approved in this run. The human gate still applies on top.
-
-**Shared state.** Each agent writes its handover with `output_key`; later agents read it
-through template variables in their instructions (`{plan}`, `{review?}` and so on).
-
-**Why resumability is on.** `dev_team` exposes an ADK `App` with
-`ResumabilityConfig(is_resumable=True)`. Without it, answering the human gate would start
-the whole sequence again from the Orchestrator. With it, the approval resumes at the
-Reporter. This was checked with a throwaway spike before the team was built.
-
-**`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of the graph
-`Workflow` API. They still work in the pinned version, which is why they were chosen for
-the MVP. Moving to `Workflow` is planned, not urgent: `Workflow` cannot yet sit under an
-`LlmAgent`, and the confirmation and resume behaviour would need re-checking.
+**Hybrid search, measured first.** Semantic search was added only once it was measured
+against the keyword search it complements. Keyword search stays, because an exact name is
+still best found exactly.
 
 **Why not wrap the specialists as tools (`AgentTool`)?** Its nested session is thrown away,
 so a tool that needs human confirmation can never resume inside it. Sub-agents can.
 
-**Models.** The Coding agent runs on `DEV_MODEL` (default `gemini-3.5-flash-lite`), the rest
-on `TEAM_MODEL` (default `gemini-3.5-flash`), from `fix_agent/.env`.
+**`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of the graph
+`Workflow` API. They still work in the pinned version (`google-adk==2.15.0`), which is why
+they were chosen. Moving to `Workflow` is planned, not urgent: `Workflow` cannot yet sit
+under an `LlmAgent`, and both gates' pause-and-resume would need re-checking.
+
+**Models.**
+- Code Review runs on `REVIEW_MODEL` (default `gemini-3.5-flash`).
+- Every other agent runs on `TEAM_MODEL` (default `gemini-3.5-flash-lite`).
+- Both are set in `mvp/dev_team/.env`. Flash-lite is cheaper but has taken shortcuts that
+  Flash caught (STATE.md), so the judge runs on the stronger model.
 
 **Model calls retry.** Vertex AI sometimes refuses a call with `429 RESOURCE_EXHAUSTED`
-when shared capacity is busy. Without retry options the client makes exactly one attempt,
-so one refusal ends the whole run. Every `dev_team` model therefore retries up to 4 times
-(`attempts=5`, which counts the first call), waiting about 2, 4, 8 and 16 seconds, and only
-for transient codes: 408, 429, 500, 502, 503, 504. A 400 or 403 fails at once. Retries
-cover short blips; for guaranteed capacity Vertex AI offers Provisioned Throughput.
+when shared capacity is busy, so every model retries:
+- up to 4 times (`attempts=5`, which counts the first call), waiting about 2, 4, 8 and 16
+  seconds;
+- only for transient codes: 408, 429, 500, 502, 503, 504. A 400 or 403 fails at once.
+
+---
+
+## 9. Layout
+
+```
+.agent.json                 active guardrail config (what may be edited, how to test)
+mvp/
+  dev_team/agent.py         the agents, the order, both gates, the resumable App
+  dev_team/prompts.py       the five instructions
+  dev_team/tools.py         the guarded tools and every path/command limit. Stdlib only
+  dev_team/gates.py         run guards, the story gate, recording decisions (ADK side)
+  dev_team/gate_logic.py    the gate decisions themselves. Stdlib only, tested in CI
+  dev_team/review_tools.py  approve / request changes, and "no PR without approval"
+  dev_team/search_tools.py  semantic_search, the hybrid index as a tool
+  dev_team/.env             settings, read by compose (git-ignored; .env.example is committed)
+  code_index/               chunker, BM25, embeddings, RRF, cache, eval
+  feedback/                 the feedback store and its JSONL export
+  tests/                    guardrail and logic tests: try the attack, assert the refusal
+  sample_site/              practice target: HTML, CSS, its own tests
+  call_agent.py             REST client: send a task, answer either gate
+  Dockerfile                python:3.12-slim + git + ADK
+  docker-compose.yml        service dev-team; mounts the repo at /app
+  secrets/  data/  workspace/   key, feedback DB, the agents' clone (all git-ignored)
+.github/workflows/ci.yml    lint and the test suite
+pyproject.toml              lint configuration
+docs/POC_Fix_Agent_Design.md  the original design record, from the single-agent POC
+prototype/                  PARKED: the Requirements Agent
+```
+
+---
+
+## 10. Deliberately not built
+
+| Not built | Why not |
+|---|---|
+| Merge capability | A human merges. There is no code path to merge, by design |
+| An LLM that chooses the order of agents | The order and retry caps are code. A model deciding them could not be audited or capped |
+| Jira in the loop | Out of scope for the MVP so far |
+| Firestore for feedback | SQLite is enough for one machine; the store is shaped for Firestore and exports to it |
+| Cloud deployment, sandboxed test runs | Planned as the GCP track in TODO.md |
+
+Each is reasonable to add once something needs it. Adding them now would be guessing.

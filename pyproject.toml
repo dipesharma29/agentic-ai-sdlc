@@ -26,10 +26,10 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-# Both packages are imported by bare name inside the container, where poc/ is
+# These packages are imported by bare name inside the container, where mvp/ is
 # the working directory. Saying so keeps import order stable wherever ruff runs.
-known-first-party = ["fix_agent", "requirements_agent"]
+known-first-party = ["dev_team", "code_index", "feedback", "requirements_agent"]
 
 [tool.ruff.lint.per-file-ignores]
 # Test names describe the behaviour, so they run long.
-"poc/tests/*" = ["E501"]
+"mvp/tests/*" = ["E501"]

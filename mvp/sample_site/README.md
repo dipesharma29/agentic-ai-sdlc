@@ -1,6 +1,6 @@
 # Sample site
 
-A small static site, used as the practice target for the Fix Agent.
+A small static site, used as the practice target for the dev team.
 
 - `.agent.json` tells the agent how to run the tests, which paths it must not change, and
   where it may add new test files (`creatable_paths`).

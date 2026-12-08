@@ -14,11 +14,11 @@ Instructions for AI coding agents working **on** this repository.
 
 | | |
 |---|---|
-| What this is | A POC: an ADK agent takes a plain-language task, edits a repo, runs its tests, opens a PR. `fix_agent` is one agent; `dev_team` is the same tools split across six agents |
-| Active code | `poc/` — `fix_agent/` (tools and guardrails), `dev_team/` (multi-agent team) |
+| What this is | The MVP: `dev_team`, five ADK agents that take a plain-language task, get a user story approved by a human, edit a repo, run its tests, and open a PR after a second human approval |
+| Active code | `mvp/`: `dev_team/` (agents, guarded tools, gates), `code_index/` (hybrid search), `feedback/` (human decisions) |
 | Parked code | `prototype/` — the Requirements Agent. Do not extend it |
 | Where the agent runs | Docker, `adk web` on port 8000 |
-| Where the agent *edits* | A **separate clone** at `poc/workspace/agentic-ai-sdlc/`, never this working tree |
+| Where the agent *edits* | A **separate clone** at `mvp/workspace/agentic-ai-sdlc/`, never this working tree |
 | Model | Gemini on Vertex AI, project `ai-sdlc-515307` |
 
 ---
@@ -30,14 +30,14 @@ packages ADK needs; Linux containers are unaffected. Do not try to `pip install 
 into a Windows venv to "simplify" things — that is the problem this works around.
 
 ```powershell
-Copy-Item poc\fix_agent\.env.example poc\fix_agent\.env
+Copy-Item mvp\dev_team\.env.example mvp\dev_team\.env
 ```
 
-Then put the service-account key at `poc/secrets/fix-agent-key.json` (git-ignored; get it
+Then put the service-account key at `mvp/secrets/fix-agent-key.json` (git-ignored; get it
 from the project owner) and clone the repo the agent works on:
 
 ```powershell
-git clone https://github.com/dipesharma29/agentic-ai-sdlc.git poc\workspace\agentic-ai-sdlc
+git clone https://github.com/dipesharma29/agentic-ai-sdlc.git mvp\workspace\agentic-ai-sdlc
 ```
 
 ---
@@ -46,17 +46,18 @@ git clone https://github.com/dipesharma29/agentic-ai-sdlc.git poc\workspace\agen
 
 | Task | Command |
 |---|---|
-| Start the agent | `cd poc; docker compose up --build` |
-| Chat UI | http://localhost:8000 → pick `fix_agent`, or `dev_team` for the multi-agent team |
-| Send a task | `cd poc; python call_agent.py "<task>"` (set `AGENT_APP=dev_team` for the team) |
-| Approve / reject | `python call_agent.py --approve <session_id>` |
-| Guardrail tests | `python -m unittest discover -s poc/tests -q` |
+| Start the team | `cd mvp; docker compose up --build` |
+| Chat UI | http://localhost:8000 → pick `dev_team` |
+| Send a task | `cd mvp; python call_agent.py "<task>"` |
+| Answer a gate | `python call_agent.py --approve <session_id>`, or `--reject <session_id> --comment "..."` |
+| Guardrail tests | `python -m unittest discover -s mvp/tests -q` |
 | Lint | `ruff check .` |
-| Sample-site tests | `python poc/sample_site/run_checks.py` (builds the Services page, then runs every test) |
-| Reload after `.env` edits | `docker compose up -d --force-recreate` |
+| Sample-site tests | `python mvp/sample_site/run_checks.py` (builds the Services page, then runs every test) |
+| Reload after `.env` edits | `cd mvp; docker compose up -d --force-recreate` |
+| Search eval | `docker exec mvp-dev-team-1 python -m code_index.eval` |
 
-The guardrail suite needs nothing installed — `tools.py` runs on the standard library
-alone and the suite loads it directly. CI runs it, and `ruff`, on every push and pull
+The test suite needs nothing installed — `tools.py`, the gate logic, the code index and
+the feedback store run on the standard library alone, and the suites load them directly. CI runs it, and `ruff`, on every push and pull
 request. It does not run the sample-site suite: a bug is planted there on purpose
 before a demonstration, so a red result is the expected state.
 
@@ -68,12 +69,14 @@ These are the security model. Breaking one is a defect even if everything still 
 
 ### 1. Guardrails live in code, never in the prompt
 
-Every limit on the agent is enforced in `poc/fix_agent/tools.py`: path containment,
-editable paths, protected paths, exact-match edits, the single allowed command, the
-`agent/` branch requirement. A prompt instruction is not a guardrail — a model can talk
+Every limit on the agents is enforced in code: in `mvp/dev_team/tools.py` (path
+containment, editable paths, protected paths, exact-match edits, the single allowed
+command and its stripped environment, the `agent/` branch requirement), and in
+`mvp/dev_team/gates.py` and `review_tools.py` (no code change without an approved story,
+no PR without the reviewer's approval). A prompt instruction is not a guardrail — a model can talk
 itself past one. If you add a tool, add its check in the tool.
 
-### 2. The agent never merges, and never acts outside `agent/*`
+### 2. The agents never merge, and never acts outside `agent/*`
 
 `create_branch` is the only way work starts; `edit_file` and `create_file` refuse unless the
 current branch starts with `agent/`. There is no merge tool and there must not be one.
@@ -81,8 +84,10 @@ A human reviews and merges every PR.
 
 ### 3. `commit_and_open_pr` stays behind `require_confirmation=True`
 
-It is wrapped in `FunctionTool(..., require_confirmation=True)` in `agent.py`, so ADK pauses
-and waits for a human. Removing that wrapper lets a model push to GitHub unattended.
+It is wrapped in `FunctionTool(..., require_confirmation=True)` in `mvp/dev_team/agent.py`,
+so ADK pauses and waits for a human. Removing that wrapper lets a model push to GitHub
+unattended. The story gate (`submit_story` in `gates.py`) is the same kind of pause and
+must stay one: no code changes before a human approves the story.
 
 ### 4. The target repo's `.agent.json` is the only source of repo-specific behaviour
 
@@ -102,7 +107,7 @@ the same judgement to any repo. If a test looks wrong, say so and stop.
 
 ### 6. Secrets never enter the repo or a model's context
 
-`poc/secrets/`, `*-key.json` and `.env` are git-ignored. Do not print token or key values,
+`mvp/secrets/`, `mvp/data/`, `*-key.json` and `.env` are git-ignored. Do not print token or key values,
 do not paste them into prompts, and never put a real value in `.env.example` — that file
 is committed. Placeholders only.
 
@@ -110,9 +115,11 @@ is committed. Placeholders only.
 
 ## Conventions
 
-- **Stdlib only** in `poc/fix_agent/tools.py` and `poc/call_agent.py`. The container
-  installs ADK and nothing else; a new dependency is a deliberate change to
-  `poc/requirements.txt` and the image.
+- **Stdlib only** in `mvp/dev_team/tools.py`, `mvp/dev_team/gate_logic.py`, `mvp/feedback/`,
+  `mvp/code_index/` (apart from the lazily imported embedding call) and `mvp/call_agent.py`.
+  ADK-specific code stays thin, in `agent.py`, `gates.py`, `review_tools.py` and
+  `search_tools.py`. The container installs ADK and nothing else; a new dependency is a
+  deliberate change to `mvp/requirements.txt` and the image.
 - **Every tool returns a dict**, never raises: `{"status": "success"|"error"|..., ...}`.
   The model reads the message and corrects itself. A raised exception is a dead end.
 - **Tool docstrings are the model's API documentation.** ADK builds the function-calling
@@ -123,9 +130,10 @@ is committed. Placeholders only.
 
 ## Before you call it done
 
-1. `python -m unittest discover -s poc/tests -q` passes. That is the guardrails —
+1. `python -m unittest discover -s mvp/tests -q` passes. That is the guardrails —
    traversal, the branch requirement, protected paths, `editable_paths`, exact-match
-   edits, and `run_tests` running only `test_command`.
+   edits, `run_tests` running only `test_command` without secrets — plus the gate logic,
+   the code index and the feedback store.
 2. `ruff check .` is clean.
 3. The sample-site command still runs, and a planted bug still fails if one is planted
    (see [STATE.md](docs/STATE.md) for the current baseline).

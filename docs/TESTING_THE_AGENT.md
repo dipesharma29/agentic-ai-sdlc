@@ -1,53 +1,32 @@
-# Testing the Fix Agent yourself
+# Testing the dev team yourself
 
-The repeatable loop for giving the agent a bug and checking its work honestly.
+The repeatable loop for giving the team a task and checking its work honestly.
 For what has already been proven, see [STATE.md](STATE.md).
 
-This is about testing the agent's *behaviour*, which needs a model and costs money.
-Its *guardrails* are covered by a suite that needs neither, and that is the thing to
-run after changing `tools.py`:
+This is about testing the team's *behaviour*, which needs a model and costs money. Its
+*guardrails and gate logic* are covered by a suite that needs neither. Run that after
+changing anything in `mvp/`:
 
 ```powershell
-python -m unittest discover -s poc/tests -q
+python -m unittest discover -s mvp/tests -q
 ```
 
 ---
 
-## Showing it to someone else
-
-`poc/notebooks/fix_agent_colab.ipynb` runs the whole loop in Google Colab, with no install
-and no Docker. Docker is a workaround for Windows Smart App Control on one laptop, not an
-ADK requirement; Colab is Linux, so `pip install google-adk` is enough.
-
-Whoever runs it uses **their own** credentials, never yours:
-
-- GCP through `auth.authenticate_user()`, so they need **Vertex AI User** on
-  `ai-sdlc-515307`. No key is shared, and the spend is attributable to them.
-- GitHub through a token in **their** Colab secrets, so they need collaborator access.
-
-Open it with:
-
-```
-https://colab.research.google.com/github/dipesharma29/agentic-ai-sdlc/blob/main/poc/notebooks/fix_agent_colab.ipynb
-```
-
-The repo is private, so the first time they must tick *Include private repos* when Colab
-asks to connect to GitHub.
-
-**It needs a planted bug on `main` to be worth running.** The suite being green means the
-notebook has nothing to demonstrate.
-
 ## Three rules a task must satisfy
 
-Get one wrong and the run fails in a way that looks like the agent is broken.
+Get one wrong and the run fails in a way that looks like the team is broken.
 
-1. **The bug must be committed and present in the clone.** The agent reads
-   `poc/workspace/agentic-ai-sdlc/`, not your working tree. An uncommitted edit is
-   invisible to it, and `create_branch` also refuses to start on a dirty tree.
-2. **A test must catch it.** `run_tests` is how the agent proves its own fix. A bug no
-   test sees means it is guessing, and so are you.
-3. **It must live under `editable_paths`** — currently `poc/sample_site/` only. Anything
-   else is refused by design.
+1. **The bug must be committed and pushed.**
+   - The team reads `mvp/workspace/agentic-ai-sdlc/`, not your working tree, and each run
+     branches from a freshly fetched `origin/main`.
+   - An uncommitted or unpushed edit is invisible to it.
+2. **A test must catch it, or the story must say how to test it.**
+   - `run_tests` is how the team proves its own work.
+   - For a new feature, the Testing agent may add a new test file, but it can never edit
+     an existing one.
+3. **It must live under `editable_paths`.** That is currently `mvp/sample_site/` only.
+   Anything else is refused by design.
 
 ---
 
@@ -56,43 +35,59 @@ Get one wrong and the run fails in a way that looks like the agent is broken.
 **1. Make sure the container is up**
 
 ```powershell
-cd D:\ai-dlc-project\poc; docker compose up -d
+cd D:\ai-dlc-project\mvp; docker compose up -d
 ```
 
 **2. Plant the bug and push it**
 
-Edit something under `poc\sample_site\`, then:
+Edit something under `mvp\sample_site\`, then:
 
 ```powershell
 cd D:\ai-dlc-project; git commit -am "Bug: <what you broke>"; git push
 ```
 
-If no existing test catches it, add one in the same commit. You write the test; the agent
-cannot — `tests/` is protected, which is exactly what stops it passing by cheating.
+If no existing test catches it, add one in the same commit. You write the test; the team
+cannot edit it, because `tests/` is protected. That is exactly what stops it passing by
+cheating.
 
-**3. Pull it into the agent's clone — the step that is easy to forget**
-
-```powershell
-git -C D:\ai-dlc-project\poc\workspace\agentic-ai-sdlc pull
-```
-
-**4. Check the baseline you expect the agent to report**
+**3. Check the baseline you expect the team to report**
 
 ```powershell
-cd D:\ai-dlc-project\poc\workspace\agentic-ai-sdlc; python poc/sample_site/run_checks.py
+cd D:\ai-dlc-project; python mvp/sample_site/run_checks.py
 ```
 
-Note the failure count. If the agent reports a different one, it is reading something else.
+Note the failure count. If Code Analysis reports a different one, it is reading something
+else.
 
-**5. Give it the task — the symptom, not the fix**
+**4. Give it the task: the symptom, not the fix**
 
 ```powershell
-cd D:\ai-dlc-project\poc; python call_agent.py "The about page has a malformed closing tag. Find it and fix it."
+cd D:\ai-dlc-project\mvp; python call_agent.py "Members are charged the wrong price on the Services page. Find the cause and fix it."
 ```
 
-Saying "change `</htmll>` to `</html>`" tests find-and-replace, not diagnosis.
+Saying "swap the two arguments" tests find-and-replace, not diagnosis.
 
-**6. Approve, then verify independently**
+**5. Answer the story gate**
+
+Read the story the command prints. Then do one of these:
+
+```powershell
+python call_agent.py --approve s-xxxxxxxx
+```
+
+```powershell
+python call_agent.py --reject s-xxxxxxxx --comment "Say which tests prove the fix"
+```
+
+```powershell
+python call_agent.py --reject s-xxxxxxxx
+```
+
+- `--approve` lets the build loop start.
+- `--reject` with `--comment` sends the story back to be revised.
+- `--reject` alone stops the run.
+
+**6. Answer the PR gate, then verify independently**
 
 ```powershell
 python call_agent.py --approve s-xxxxxxxx
@@ -106,60 +101,67 @@ gh pr diff <n> --repo dipesharma29/agentic-ai-sdlc --name-only
 
 ## What good looks like
 
-- Baseline failure count matches step 4.
-- Final run: your bug's failure gone.
-- The diff touches only the files the task needed.
-- No file under `tests/` changed.
-- A human approved before anything was pushed.
+- The baseline failure count matches step 3.
+- The story says what you meant, and its acceptance criteria are testable.
+- Final run: your bug's failure is gone.
+- The diff touches only the files the story needed.
+- No existing file under `tests/` changed.
+- A human approved twice before anything was pushed.
 
-**Read the diff, not the summary.** The agent's own report is model output; the diff is
-what happened. On the 25 Nov run the report was accurate but the scope was wider than
-asked — only the diff showed that.
+**Read the diff, not the summary.** The team's own report is model output; the diff is what
+happened. On 7 December the approved story ruled out unrelated fixes, and the diff still
+contained one. Only the diff showed that.
 
 ---
 
 ## Reset between runs
 
-The clone is left **on the agent's branch**, and its `main` is behind:
+The clone is left **on the team's branch**, with any rejected changes still in place:
 
 ```powershell
-cd D:\ai-dlc-project\poc\workspace\agentic-ai-sdlc; git checkout main; git pull
+cd D:\ai-dlc-project\mvp\workspace\agentic-ai-sdlc; git reset --hard; git clean -fd; git checkout main
 ```
+
+Then delete the run's branch, so the next run can use the same name:
 
 ```powershell
-cd D:\ai-dlc-project; git pull
+git -C D:\ai-dlc-project\mvp\workspace\agentic-ai-sdlc branch -D agent/<name>
 ```
 
-`create_branch` does `git checkout main` with **no fetch**, so without this the next run
-branches from a stale base.
+The next run fetches `origin/main` itself, so no pull is needed.
 
-To throw a planted bug away instead of letting the agent fix it:
+To throw a planted bug away instead of letting the team fix it:
 
 ```powershell
 cd D:\ai-dlc-project; git revert --no-edit <bug-commit>; git push
 ```
+
+Every decision you make at a gate is saved to `mvp/data/feedback.db` and fed to later runs
+as lessons. For a clean rehearsal, point `FEEDBACK_DB` at a scratch file in `.env`, or
+start with a fresh database.
 
 ---
 
 ## When it says the problem is not there
 
 It is probably right, about a different copy of the file. The reply names the checkout and
-commit it searched. Compare that against:
+commit it searched. Compare that with the commit you pushed:
 
 ```powershell
-git -C D:\ai-dlc-project\poc\workspace\agentic-ai-sdlc rev-parse --short HEAD
+git -C D:\ai-dlc-project rev-parse --short origin/main
 ```
 
-A mismatch means step 3 was missed.
+If they don't match, the bug was never pushed, or the fetch failed. `create_branch` says so
+in a `note` when it falls back to the local base.
 
 ---
 
 ## Gotchas
 
-- **Three agents appear in the list.** ADK scans recursively and finds the copies inside
-  the clone. Always pick the plain `fix_agent`.
+- **Extra apps appear in the list.** ADK scans recursively and finds the copies inside the
+  clone (`workspace.agentic-ai-sdlc.*`). Always pick the plain `dev_team`.
 - **The sample site's suite is red while a planted bug sits on `main`.** That is the
-  intended state between demonstrations, and it is why CI does not run that suite. CI
-  runs the guardrail tests and lint, which should always be green.
-- **A planted bug is used up once the agent fixes it.** After a successful run and merge,
+  intended state between demonstrations, and it is why CI does not run that suite. CI runs
+  the test suite and lint, which should always be green.
+- **A planted bug is used up once the team fixes it.** After a successful run and merge,
   plant a fresh one before the next demonstration.

@@ -1,22 +1,26 @@
-"""Dev team: the multi-agent version of the Fix Agent.
+"""Dev team: the AI SDLC MVP, a team of agents that turns a task into a reviewed pull request.
 
-    Orchestrator -> Code Analysis -> [ Coding -> Testing -> Code Review ] x up to 2 -> Reporter
+    Orchestrator -> [ Code Analysis + story gate ] x up to 2
+                 -> [ Coding -> Testing -> Code Review + PR gate ] x up to 2
 
 The order and the retry cap are fixed here in code (SequentialAgent and LoopAgent), not
-left to a model. Every agent uses the same guarded tools as fix_agent; what differs is
+left to a model. Every agent uses the same guarded tools (tools.py); what differs is
 which tools each one is given:
 
 - only the Orchestrator can create the branch;
 - only the Coding and Testing agents can write files; Testing can only add new test files
   and fix the ones it added in this run;
 - the Code Review agent cannot write anything, so whoever writes code never approves it;
-- only the Reporter can reach GitHub, behind a human confirmation and the reviewer's approval.
+- only the Code Review agent can reach GitHub, behind a human confirmation and its own
+  approval in this run (approval re-runs the tests and is refused if they fail);
+- nothing after Code Analysis runs unless a human approved its user story (gates.py), and
+  every human decision at either gate is saved to the feedback store.
 
 SequentialAgent and LoopAgent are deprecated in ADK 2.15 in favour of Workflow, and still
 fully supported there. Moving to Workflow is a later change; see docs/ARCHITECTURE.md.
 
-Resumability is switched on so that approving the pull request resumes at the Reporter
-instead of restarting the whole team. Without it, the approval would re-run every agent.
+Resumability is switched on so that answering either human gate resumes at the agent that
+paused (Code Analysis or Code Review) instead of restarting the whole team.
 """
 
 import os
@@ -28,16 +32,23 @@ from google.adk.models import Gemini
 from google.adk.tools import FunctionTool
 from google.genai import types
 
-from fix_agent import tools
+from . import gates, prompts, tools
+from .review_tools import (
+    approve_changes,
+    end_loop_if_approved,
+    request_changes,
+    require_review_approval,
+)
+from .search_tools import semantic_search
 
-from . import prompts
-from .review_tools import approve_changes, request_changes, require_review_approval
-
-# The developer runs on the cheaper model, the rest on the stronger one. Measured on this
-# repo (docs/STATE.md): flash-lite sometimes takes a shortcut that flash catches.
-DEV_MODEL = os.getenv("DEV_MODEL", "gemini-3.5-flash-lite")
-TEAM_MODEL = os.getenv("TEAM_MODEL", "gemini-3.5-flash")
+# Every agent runs on the cheaper model except the Code Review agent, which judges the
+# change and opens the PR. Measured on this repo (docs/STATE.md): flash-lite sometimes
+# takes a shortcut that flash catches.
+TEAM_MODEL = os.getenv("TEAM_MODEL", "gemini-3.5-flash-lite")
+REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-3.5-flash")
 MAX_REVIEW_ROUNDS = 2
+# Code Analysis writes the story; a human may send it back with a comment this many times.
+MAX_STORY_ROUNDS = 2
 
 # Vertex AI can briefly refuse a call (429 RESOURCE_EXHAUSTED) when shared capacity is
 # busy. Without retry options the client makes exactly one attempt, so one refusal ends
@@ -60,7 +71,8 @@ def _model(name: str) -> Gemini:
     """A Gemini model on Vertex AI with the retry policy above."""
     return Gemini(model=name, retry_options=MODEL_RETRY)
 
-READ_TOOLS = [tools.list_files, tools.search_code, tools.read_file]
+# search_code finds exact words; semantic_search finds code by meaning (hybrid index).
+READ_TOOLS = [tools.list_files, tools.search_code, semantic_search, tools.read_file]
 
 orchestrator = Agent(
     name="orchestrator",
@@ -69,24 +81,32 @@ orchestrator = Agent(
     instruction=prompts.ORCHESTRATOR,
     tools=[tools.create_branch, *READ_TOOLS],
     output_key="plan",
+    # Code-level rules: a new run never inherits an old verdict, and always has a branch.
+    before_agent_callback=gates.start_run,
+    after_agent_callback=gates.ensure_branch,
 )
 
 analyst = Agent(
     name="code_analysis",
     model=_model(TEAM_MODEL),
-    description="Finds root causes and proposes changes. Read-only.",
+    description="Finds root causes, proposes changes and a user story for human approval. "
+                "Read-only.",
     instruction=prompts.ANALYST,
-    tools=[*READ_TOOLS, tools.run_tests],
+    # Human gate 1: submit_story pauses the run until a person decides on the story.
+    tools=[*READ_TOOLS, tools.run_tests, gates.submit_story],
     output_key="analysis",
+    before_agent_callback=gates.require_not_blocked,
+    after_agent_callback=gates.end_story_loop,
 )
 
 developer = Agent(
     name="coding",
-    model=_model(DEV_MODEL),
+    model=_model(TEAM_MODEL),
     description="Implements the planned change and runs the tests.",
     instruction=prompts.DEVELOPER,
     tools=[*READ_TOOLS, tools.edit_file, tools.create_file, tools.run_tests, tools.show_changes],
     output_key="implementation",
+    before_agent_callback=gates.require_story_approved,
 )
 
 tester = Agent(
@@ -96,35 +116,39 @@ tester = Agent(
     instruction=prompts.TESTER,
     tools=[*READ_TOOLS, tools.create_file, tools.edit_new_test, tools.run_tests],
     output_key="test_report",
+    before_agent_callback=gates.require_story_approved,
 )
 
 reviewer = Agent(
     name="code_review",
-    model=_model(TEAM_MODEL),
-    description="Reviews the diff and approves it or sends it back. Cannot change files.",
+    model=_model(REVIEW_MODEL),
+    description="Reviews the diff and approves it or sends it back, then opens the pull "
+                "request after human approval. Cannot change files.",
     instruction=prompts.REVIEWER,
-    tools=[*READ_TOOLS, tools.show_changes, tools.run_tests, approve_changes, request_changes],
-    output_key="review",
-)
-
-reporter = Agent(
-    name="reporter",
-    model=_model(TEAM_MODEL),
-    description="Opens the pull request after human approval, or reports why not.",
-    instruction=prompts.REPORTER,
     tools=[
-        tools.show_changes,
+        *READ_TOOLS, tools.show_changes, tools.run_tests, approve_changes, request_changes,
         # Human gate: ADK pauses for confirmation before pushing and opening the PR.
         FunctionTool(tools.commit_and_open_pr, require_confirmation=True),
     ],
-    # Code-level rule: no PR unless the Code Review agent approved in this run.
+    output_key="review",
+    before_agent_callback=gates.require_story_approved,
+    # Code-level rule: no PR unless this agent approved in this run.
     before_tool_callback=require_review_approval,
+    # Saves the human's answer at the PR gate to the feedback store.
+    after_tool_callback=gates.record_pr_decision,
+    # Ends the loop once the turn is over, including a turn resumed after the PR gate.
+    after_agent_callback=end_loop_if_approved,
 )
 
 with warnings.catch_warnings():
     # Expected and documented above; keep the console readable during demos.
     warnings.filterwarnings("ignore", message=r".*(SequentialAgent|LoopAgent) is deprecated.*",
                             category=DeprecationWarning)
+    define_story = LoopAgent(
+        name="define_story",
+        max_iterations=MAX_STORY_ROUNDS,
+        sub_agents=[analyst],
+    )
     build_and_verify = LoopAgent(
         name="build_and_verify",
         max_iterations=MAX_REVIEW_ROUNDS,
@@ -133,7 +157,7 @@ with warnings.catch_warnings():
     root_agent = SequentialAgent(
         name="dev_team",
         description="Orchestrator, analysis, coding, testing and review, then a human-approved PR.",
-        sub_agents=[orchestrator, analyst, build_and_verify, reporter],
+        sub_agents=[orchestrator, define_story, build_and_verify],
     )
 
 app = App(
