@@ -2,5 +2,6 @@
   "test_command": ["python", "mvp/sample_site/run_checks.py"],
   "editable_paths": ["mvp/sample_site/"],
   "protected_paths": [".agent.json", "mvp/sample_site/.agent.json", "mvp/sample_site/tests/", "mvp/sample_site/run_checks.py", ".github/", ".git/"],
-  "creatable_paths": ["mvp/sample_site/tests/test_*.py"]
+  "creatable_paths": ["mvp/sample_site/tests/test_*.py"],
+  "doc_paths": ["mvp/sample_site/docs/architecture.md", "mvp/sample_site/docs/adr/*.md"]
 }

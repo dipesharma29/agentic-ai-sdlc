@@ -6,21 +6,29 @@ to review:
 1. **Orchestrator** plans the work and opens an `agent/*` branch.
 2. **Code Analysis** finds the cause, then proposes a user story. **A human approves it**,
    edits it, sends it back with a comment, or rejects it.
-3. **Coding**, **Testing** and **Code Review** take turns, for at most two rounds.
-4. Code Review approves the change and **a human confirms** before the pull request is
+3. **Architecture** decides whether the change affects the architecture. If it does, it
+   writes a decision record and updates the architecture document. It cannot touch code.
+4. **Coding**, **Testing** and **Code Review** take turns, for at most two rounds.
+5. Code Review approves the change and **a human confirms** before the pull request is
    opened. No agent can merge.
+
+Every run leaves an audit trail in `runs/<session_id>.jsonl`, with secrets redacted.
+`python run_report.py <session_id>` turns it into a readable report: each agent's time and
+tokens, the human decisions, the test results and a timeline.
 
 How it works and why: [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
 What is verified right now: [../docs/STATE.md](../docs/STATE.md).
 
 | Path | What |
 |---|---|
-| `dev_team/` | The agents (`agent.py`), their instructions (`prompts.py`), the guarded tools (`tools.py`), the human gates (`gates.py`, `review_tools.py`) and code search (`search_tools.py`) |
+| `dev_team/` | The agents (`agent.py`), their instructions (`prompts.py`), the guarded tools (`tools.py`), the human gates (`gates.py`, `review_tools.py`), code search (`search_tools.py`) and the audit trail (`audit.py`, `audit_log.py`) |
 | `code_index/` | Hybrid code search: BM25 keyword ranking plus Vertex AI embeddings |
 | `feedback/` | The local store of every human decision at either gate (SQLite, Firestore-shaped) |
 | `tests/` | Guardrail and logic tests. They need nothing installed |
 | `sample_site/` | The practice target: a small HTML site with its own tests and `.agent.json` |
 | `call_agent.py` | Sends a task over ADK's REST API, and answers either gate |
+| `run_report.py` | Turns one run's audit trail into a Markdown report |
+| `runs/` | Audit trails, one JSONL file per session. Git-ignored |
 | `Dockerfile`, `docker-compose.yml` | Runs ADK on Linux, serving port 8000 |
 | `workspace/agentic-ai-sdlc/` | The separate clone the agents work in. Git-ignored |
 | `data/feedback.db` | The feedback store. Git-ignored |

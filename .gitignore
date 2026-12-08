@@ -7,6 +7,8 @@ workspace/
 mvp/workspace/
 # Local feedback store (SQLite): decisions from real runs, never committed
 mvp/data/
+# Audit trail: one JSONL file per session, written by dev_team/audit.py
+mvp/runs/
 
 # Internal working notes: kept locally, not shared with the repo
 AI_DLC_Understanding_and_Assessment.md

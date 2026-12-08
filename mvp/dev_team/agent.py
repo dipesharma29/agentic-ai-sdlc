@@ -1,6 +1,6 @@
 """Dev team: the AI SDLC MVP, a team of agents that turns a task into a reviewed pull request.
 
-    Orchestrator -> [ Code Analysis + story gate ] x up to 2
+    Orchestrator -> [ Code Analysis + story gate ] x up to 2 -> Architecture
                  -> [ Coding -> Testing -> Code Review + PR gate ] x up to 2
 
 The order and the retry cap are fixed here in code (SequentialAgent and LoopAgent), not
@@ -10,6 +10,8 @@ which tools each one is given:
 - only the Orchestrator can create the branch;
 - only the Coding and Testing agents can write files; Testing can only add new test files
   and fix the ones it added in this run;
+- the Architecture agent can write only Markdown documents under the repo's doc_paths
+  (its architecture document and decision records), never code;
 - the Code Review agent cannot write anything, so whoever writes code never approves it;
 - only the Code Review agent can reach GitHub, behind a human confirmation and its own
   approval in this run (approval re-runs the tests and is refused if they fail);
@@ -33,6 +35,7 @@ from google.adk.tools import FunctionTool
 from google.genai import types
 
 from . import gates, prompts, tools
+from .audit import AuditPlugin
 from .review_tools import (
     approve_changes,
     end_loop_if_approved,
@@ -99,6 +102,17 @@ analyst = Agent(
     after_agent_callback=gates.end_story_loop,
 )
 
+architect = Agent(
+    name="architecture",
+    model=_model(TEAM_MODEL),
+    description="Decides whether the approved change affects the architecture and, if so, "
+                "writes an ADR and updates the architecture document. Cannot change code.",
+    instruction=prompts.ARCHITECT,
+    tools=[*READ_TOOLS, tools.write_doc],
+    output_key="architecture",
+    before_agent_callback=gates.require_story_approved,
+)
+
 developer = Agent(
     name="coding",
     model=_model(TEAM_MODEL),
@@ -157,11 +171,13 @@ with warnings.catch_warnings():
     root_agent = SequentialAgent(
         name="dev_team",
         description="Orchestrator, analysis, coding, testing and review, then a human-approved PR.",
-        sub_agents=[orchestrator, define_story, build_and_verify],
+        sub_agents=[orchestrator, define_story, architect, build_and_verify],
     )
 
 app = App(
     name="dev_team",
     root_agent=root_agent,
     resumability_config=ResumabilityConfig(is_resumable=True),
+    # Observes every agent, tool, model call and human decision; never changes them.
+    plugins=[AuditPlugin()],
 )

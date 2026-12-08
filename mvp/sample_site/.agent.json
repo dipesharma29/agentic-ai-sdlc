@@ -1,5 +1,6 @@
 {
   "test_command": ["python", "run_checks.py"],
   "protected_paths": [".agent.json", "tests/", "run_checks.py", ".github/", ".git/"],
-  "creatable_paths": ["tests/test_*.py"]
+  "creatable_paths": ["tests/test_*.py"],
+  "doc_paths": ["docs/architecture.md", "docs/adr/*.md"]
 }

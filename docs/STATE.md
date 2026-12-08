@@ -1,8 +1,8 @@
 # Project state
 
-**Last updated:** 8 December 2026 (branch `feat/mvp-layout`, which holds all the
-work since 7 December: the Reviewer merge, tool hardening, the story gate, hybrid search,
-and the `poc/` → `mvp/` rename. None of it is pushed or merged yet)
+**Last updated:** 8 December 2026 (branch `feat/day3-architecture-traceability`: the
+Architecture agent, the audit trail and per-test results. Not pushed yet. Everything
+before it, up to the `poc/` → `mvp/` rename, is merged to `main` as pull request #7)
 
 What is true right now. Where something is unproven, this file says so.
 Read it before resuming work, and trust it over the READMEs.
@@ -31,9 +31,11 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, `gemini-3.5-flash` and `gemini-embedding-001`, location `global`, all answer |
 | GitHub token | Authenticates; has push access, so the team can branch and open pull requests |
-| Test suite | 127 tests, all passing: `python -m unittest discover -s mvp/tests -q`. See the breakdown below |
-| Guardrails (62) | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
-| Gate logic (15), feedback store (25), code index (25) | All standard library, run in CI with nothing installed |
+| Test suite | 155 tests, all passing: `python -m unittest discover -s mvp/tests -q`. See the breakdown below |
+| Guardrails (76) | 6 cover per-test results: a JUnit report is read into passed, failed and skipped tests; a stale report from an earlier run is deleted first; a missing, oversized or broken report is a note, never an error; the report path cannot leave the repo or sit in `.git/`. 8 cover `write_doc`: only `.md` files matching `doc_paths`, never `.agent.json` or a protected path, only on an `agent/*` branch, and nothing at all when `doc_paths` is not set. Earlier: | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
+| Gate logic (15), feedback store (25), code index (25), audit trail (14) | All standard library, run in CI with nothing installed. The audit tests cover redaction (secret keys at any depth, token-shaped values, private keys, known secret values inside text, size caps), one file per session with ids that cannot escape the folder, a write failure that never raises, and the run report |
+| Audit trail, live | 8 December 2026, session `s-5e506f93`, task "Add a Contact page". `mvp/runs/s-5e506f93.jsonl` recorded the run start with the task, each agent's start and end with its duration, 12 tool calls with arguments, status and duration, and 13 model calls. A search for the GitHub token, `ghp_`, `github_pat_`, the key file name and `BEGIN PRIVATE` found nothing. **It also found a bug:** the redactor treated `prompt_tokens` and `output_tokens` as secrets and masked the counts. Fixed, with a test; the report now tolerates masked counts in older trails. `python run_report.py s-5e506f93` renders the report. The run is paused at the story gate; the Architecture agent has not run live yet |
+| Architecture agent wiring | 8 December 2026, in the container: the app loads with sub-agents `orchestrator`, `define_story`, `architecture`, `build_and_verify` and the `audit` plugin |
 | Story gate, live | 7 December 2026, task "Add a Microchipping service at 1500 rupees". Code Analysis submitted a story and the run paused. Sent back with a comment, the story was revised (new acceptance criterion, out-of-scope line) and resubmitted. Approved, the build loop ran. At the PR gate it was rejected, so nothing was pushed. All three decisions were saved to the feedback store with run id, commit and models. No further round ran after the rejection |
 | PR gate resume | Approving resumes at Code Review, inside the loop, and the loop then ends: no Coding or Testing round ran, and there was one local commit. Run on 7 December 2026 with the GitHub token blanked, after the Reporter was folded into Code Review |
 | `dev_team` code rules | Checked directly in the container: no approval while tests fail; no PR unless the reviewer approved |
@@ -63,7 +65,8 @@ Each row below was checked by executing something, not by reading the code.
 
 **The dev team**, `mvp/dev_team/`. How it works is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-- **Agents.** Five agents: Orchestrator, Code Analysis, Coding, Testing, Code Review.
+- **Agents.** Six agents: Orchestrator, Code Analysis, Architecture, Coding, Testing,
+  Code Review.
   - The order and the retry caps are fixed in code with `SequentialAgent` and `LoopAgent`:
     up to 2 story rounds and 2 build rounds.
   - Each agent gets only the tools its role needs.
@@ -71,6 +74,21 @@ Each row below was checked by executing something, not by reading the code.
   - Code Analysis submits a user story, and a human approves it, edits it, sends it back
     with a comment, or rejects it.
   - No later agent runs without an approved story.
+- **Architecture agent.** Runs once the story is approved.
+  - It decides whether the change affects the architecture: a new page, endpoint, module,
+    dependency, data model or integration.
+  - If so, it writes an ADR and updates the architecture document with `write_doc`, which
+    accepts only Markdown files matching the repo's `doc_paths`. It cannot change code.
+  - Its assessment, including GUIDANCE, is passed to Coding, Testing and Code Review.
+    Code Review checks the change against it.
+- **Audit trail** (`audit.py`, `audit_log.py`). An ADK plugin on the `App` writes every
+  run to `mvp/runs/<session_id>.jsonl` (git-ignored): agents with durations, tool calls
+  with arguments and results, token counts, both human decisions and every error.
+  Secrets are redacted before anything is written. `mvp/run_report.py` turns one trail
+  into a Markdown report.
+- **Per-test results.** When a repo's `.agent.json` sets `test_report` (a JUnit XML
+  path), `run_tests` returns which tests passed, failed and were skipped, each failure
+  with its message. Without it, `run_tests` behaves as before.
 - **PR gate.** Code Review opens the pull request only after `approve_changes`, behind
   `FunctionTool(require_confirmation=True)`.
 - **Run guards.**
@@ -121,7 +139,14 @@ Each row below was checked by executing something, not by reading the code.
 5. **Hybrid search on a large repository.** The eval is 16 queries on this small repo,
    written by us. It shows the plumbing and a signal, not a benchmark.
 6. **Model retry has only recovered from a faked 429**, not yet from a real one.
-7. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
+7. **The Architecture agent has not run live.** Its wiring and `write_doc` guardrails are
+   tested, but no run has yet reached it. `doc_paths` and the sample site's architecture
+   documents exist only on this branch, and the agents branch from `origin/main`, so a
+   live run writes documents only once this branch is merged. Until then `write_doc`
+   refuses, by design.
+8. **Per-test results have not run live.** The sample site writes no JUnit report, so
+   only the unit tests exercise it. The API repo planned for the demo will.
+9. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 
 ---

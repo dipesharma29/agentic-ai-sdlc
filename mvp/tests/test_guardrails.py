@@ -569,5 +569,111 @@ class FreshBase(GuardrailTest):
         self.assertEqual(result["base"], "main")
 
 
+JUNIT = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="s" tests="4">
+  <testcase classname="tests.test_api" name="test_ok"/>
+  <testcase classname="tests.test_api" name="test_bad"><failure message="assert 1 == 2">trace</failure></testcase>
+  <testcase classname="tests.test_api" name="test_boom"><error message="KeyError: 'x'"/></testcase>
+  <testcase classname="tests.test_api" name="test_later"><skipped message="todo"/></testcase>
+</testsuite></testsuites>
+"""
+
+
+class PerTestResults(GuardrailTest):
+    """With test_report set, run_tests lists every test, and never reads a stale report."""
+
+    def configure(self, command: list, report: str = "reports/junit.xml") -> None:
+        (self.repo / ".agent.json").write_text(json.dumps(
+            {"test_command": command, "protected_paths": [], "test_report": report}), encoding="utf-8")
+
+    def test_results_are_listed_per_test(self):
+        (self.repo / "junit_src.xml").write_text(JUNIT, encoding="utf-8")
+        self.configure(["python", "-c", "import os, shutil; os.makedirs('reports', exist_ok=True); "
+                        "shutil.copy('junit_src.xml', 'reports/junit.xml'); raise SystemExit(1)"])
+        tests = self.tools.run_tests()["tests"]
+        self.assertEqual((tests["total"], tests["passed"], tests["failed"], tests["skipped"]), (4, 1, 2, 1))
+        self.assertEqual(tests["passed_tests"], ["tests.test_api::test_ok"])
+        self.assertIn({"test": "tests.test_api::test_bad", "message": "assert 1 == 2"}, tests["failures"])
+        self.assertIn("tests.test_api::test_boom", [f["test"] for f in tests["failures"]])
+
+    def test_a_stale_report_is_never_read_as_this_run(self):
+        (self.repo / "reports").mkdir()
+        (self.repo / "reports" / "junit.xml").write_text(JUNIT, encoding="utf-8")
+        self.configure(["python", "-c", "pass"])  # writes no report this time
+        tests = self.tools.run_tests()["tests"]
+        self.assertIn("wrote no report", tests["note"])
+        self.assertFalse((self.repo / "reports" / "junit.xml").exists())
+
+    def test_a_broken_report_is_reported_not_raised(self):
+        self.configure(["python", "-c", "import os; os.makedirs('reports', exist_ok=True); "
+                        "open('reports/junit.xml', 'w').write('<not xml')"])
+        self.assertIn("not valid XML", self.tools.run_tests()["tests"]["note"])
+
+    def test_a_report_outside_the_repo_is_refused(self):
+        self.configure(["python", "-c", "pass"], report="../elsewhere.xml")
+        self.assertRefused(self.tools.run_tests(), "outside")
+
+    def test_a_report_cannot_point_into_git(self):
+        self.configure(["python", "-c", "pass"], report=".git/config")
+        self.assertRefused(self.tools.run_tests(), "protected")
+        self.assertTrue((self.repo / ".git" / "config").exists())
+
+    def test_without_test_report_nothing_changes(self):
+        self.assertNotIn("tests", self.tools.run_tests())
+
+
+class DocPaths(GuardrailTest):
+    """write_doc writes Markdown documents under doc_paths and nothing else."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        config = json.loads(AGENT_CONFIG)
+        config["doc_paths"] = ["docs/architecture.md", "docs/adr/*.md", "src/tests/*.md", ".agent.json"]
+        (self.repo / ".agent.json").write_text(json.dumps(config), encoding="utf-8")
+        git(self.repo, "commit", "--quiet", "-am", "doc_paths")  # create_branch needs a clean tree
+
+    def test_an_adr_and_the_architecture_doc_can_be_written(self):
+        self.on_agent_branch()
+        self.assertEqual(self.tools.write_doc("docs/adr/0002-appointments.md", "# ADR\n")["action"], "created")
+        self.assertEqual(self.tools.write_doc("docs/architecture.md", "# A\n")["status"], "success")
+        self.assertEqual(self.tools.write_doc("docs/architecture.md", "# B\n")["action"], "replaced")
+        self.assertEqual((self.repo / "docs" / "architecture.md").read_text(encoding="utf-8"), "# B\n")
+
+    def test_only_markdown(self):
+        self.on_agent_branch()
+        (self.repo / ".agent.json").write_text(json.dumps(
+            {**json.loads(AGENT_CONFIG), "doc_paths": ["docs/*"]}), encoding="utf-8")
+        self.assertRefused(self.tools.write_doc("docs/run.py", "print('x')"), "markdown")
+
+    def test_a_path_outside_doc_paths_is_refused(self):
+        self.on_agent_branch()
+        self.assertRefused(self.tools.write_doc("docs/other.md", "x"), "doc_paths")
+        self.assertRefused(self.tools.write_doc("src/page.md", "x"), "doc_paths")
+
+    def test_doc_paths_never_reach_protected_files_or_the_config(self):
+        self.on_agent_branch()
+        self.assertRefused(self.tools.write_doc("src/tests/notes.md", "x"), "protected")
+        self.assertRefused(self.tools.write_doc(".agent.json", "{}"), "markdown")
+        self.assertIn("doc_paths", (self.repo / ".agent.json").read_text(encoding="utf-8"))
+
+    def test_doc_paths_never_reach_git(self):
+        self.on_agent_branch()
+        (self.repo / ".agent.json").write_text(json.dumps(
+            {**json.loads(AGENT_CONFIG), "doc_paths": [".git/*.md"]}), encoding="utf-8")
+        self.assertRefused(self.tools.write_doc(".git/notes.md", "x"), "protected")
+
+    def test_doc_paths_cannot_escape_the_repo(self):
+        self.on_agent_branch()
+        self.assertRefused(self.tools.write_doc("../outside.md", "x"), "outside")
+
+    def test_writing_a_doc_needs_an_agent_branch(self):
+        self.assertRefused(self.tools.write_doc("docs/architecture.md", "x"), "agent/ branch")
+
+    def test_no_doc_paths_means_no_docs(self):
+        self.on_agent_branch()
+        (self.repo / ".agent.json").write_text(AGENT_CONFIG, encoding="utf-8")
+        self.assertRefused(self.tools.write_doc("docs/architecture.md", "x"), "no doc_paths")
+
+
 if __name__ == "__main__":
     unittest.main()

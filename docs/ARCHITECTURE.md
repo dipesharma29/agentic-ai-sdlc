@@ -16,7 +16,8 @@ For current status see [STATE.md](STATE.md); for working rules see [AGENTS.md](.
    2. LoopAgent "define_story", at most 2 rounds
         code_analysis  root causes, baseline tests, user story     → state "analysis"
                        submit_story  [HUMAN GATE 1: the story]
-   3. LoopAgent "build_and_verify", at most 2 rounds
+   3. architecture     impact yes/no; if yes, ADR + architecture doc → state "architecture"
+   4. LoopAgent "build_and_verify", at most 2 rounds
         coding         implements                                   → state "implementation"
         testing        runs the suite, adds NEW tests only          → state "test_report"
         code_review    approves or sends back; if approved, (flash) → state "review"
@@ -26,6 +27,7 @@ For current status see [STATE.md](STATE.md); for working rules see [AGENTS.md](.
               push + open PR ──► a human reviews and merges
 
   every human decision at either gate ──► feedback store (SQLite) ──► lessons for the next run
+  every agent, tool call, model call and decision ──► audit trail, mvp/runs/<session>.jsonl
 ```
 
 **Two processes, one repo.** The container edits a *separate clone* at
@@ -50,6 +52,7 @@ set by the tools it is constructed with, not by its instructions:
 |---|---|---|---|---|---|---|---|
 | orchestrator | ✅ | — | — | — | — | ✅ | — |
 | code_analysis | ✅ | — | — | ✅ | — | — | `submit_story` |
+| architecture | ✅ | — | `write_doc`: Markdown under `doc_paths` only | — | — | — | — |
 | coding | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
 | testing | ✅ | own new tests only (`edit_new_test`) | ✅ new files only | ✅ | — | — | — |
 | code_review | ✅ | — | — | ✅ | ✅ | — | `commit_and_open_pr` |
@@ -57,7 +60,8 @@ set by the tools it is constructed with, not by its instructions:
 So:
 - whoever writes code never approves it;
 - the Testing agent cannot weaken an existing test;
-- only Code Review can reach GitHub.
+- only Code Review can reach GitHub;
+- the Architecture agent can write documents, never code.
 
 "Read, search" is `list_files`, `search_code`, `semantic_search` and `read_file`. A
 Reporter agent once opened the pull request; it was folded into Code Review, which already
@@ -76,7 +80,8 @@ has the whole picture.
 | `edit_file` | one exact find-and-replace | matches ≠ 1; protected or non-editable paths; no `agent/` branch |
 | `create_file` | a new file | overwriting an existing file; same path rules |
 | `edit_new_test` | `edit_file`, limited to a test file created in this run | anything not matching `creatable_paths`, or already in `HEAD` |
-| `run_tests` | **only** the repo's `test_command`, with an allow-listed environment | anything else; times out at 300s |
+| `run_tests` | **only** the repo's `test_command`, with an allow-listed environment; with `test_report`, also which tests passed, failed and were skipped | anything else; times out at 300s |
+| `write_doc` | create or replace a Markdown document | anything not `.md`, not matching `doc_paths`, protected, or off an `agent/` branch; everything when `doc_paths` is unset |
 | `create_branch` | `agent/<slug>` from a freshly fetched `origin/<BASE_BRANCH>` | a dirty working tree |
 | `show_changes` | files, stat and the diff, head first, including new files, with a `truncated` flag | — |
 | `commit_and_open_pr` | commit, push, open PR | not on `agent/*`; nothing to commit |
@@ -119,8 +124,8 @@ The model chooses *what* to do. It cannot widen *what is possible*. In
 
 In `mvp/dev_team/gates.py` and `review_tools.py`:
 
-8. **No code change without an approved story.** Coding, Testing and Code Review each have
-   a `before_agent_callback` that skips the agent unless a human approved the story.
+8. **No code change without an approved story.** Architecture, Coding, Testing and Code
+   Review each have a `before_agent_callback` that skips the agent unless a human approved the story.
 9. **No approval while tests fail.** `approve_changes` re-runs the suite and refuses.
 10. **No PR without approval.** A `before_tool_callback` on Code Review blocks
     `commit_and_open_pr` unless `approve_changes` succeeded in this run.
@@ -224,7 +229,14 @@ The tools know nothing about any language. Each target repo carries:
 }
 ```
 
-- `creatable_paths` and `test_env` are optional.
+- `creatable_paths`, `test_env`, `test_report` and `doc_paths` are optional. The root
+  config also sets `doc_paths` to the sample site's `docs/architecture.md` and
+  `docs/adr/*.md`.
+- `test_report` is the JUnit XML file the test command writes (pytest
+  `--junitxml`, Maven Surefire, jest-junit). JUnit XML is the one report format every
+  major test runner can produce, so per-test results stay language-agnostic. The path must
+  be inside the repo and outside `.git/`; a stale report is deleted before each run.
+- `doc_paths` is where the Architecture agent may write. Keep it to documents.
 - For Java, `test_command` becomes `["./mvnw", "-q", "test"]`; for Node, `["npm", "test"]`.
   The agent code does not change. This is the whole claim to being language-agnostic.
 
@@ -267,6 +279,21 @@ so a tool that needs human confirmation can never resume inside it. Sub-agents c
 they were chosen. Moving to `Workflow` is planned, not urgent: `Workflow` cannot yet sit
 under an `LlmAgent`, and both gates' pause-and-resume would need re-checking.
 
+**Architecture before code.** Once the story is approved, the Architecture agent decides
+whether the change affects the architecture and records why. When it does, the ADR and
+the updated architecture document go on the same branch as the code, so the PR carries
+both and the reviewer checks the code against them. When it does not, it says so and
+writes nothing.
+
+**The audit trail is a plugin, not a prompt.** `AuditPlugin` is registered on the ADK
+`App`, so it sees every agent, tool and model call without any agent knowing it exists.
+- It only observes: every callback returns `None`, so it cannot change a run.
+- It redacts before writing: keys that name secrets, token-shaped values, private keys,
+  the exact `GITHUB_TOKEN` and key path, and it caps long values.
+- A write failure is printed once and the run goes on.
+- One JSONL file per session in `mvp/runs/` (git-ignored; `AUDIT_DIR` overrides it). JSON
+  Lines suits a log shipper later, such as Cloud Logging, without a format change.
+
 **Models.**
 - Code Review runs on `REVIEW_MODEL` (default `gemini-3.5-flash`).
 - Every other agent runs on `TEAM_MODEL` (default `gemini-3.5-flash-lite`).
@@ -287,21 +314,25 @@ when shared capacity is busy, so every model retries:
 .agent.json                 active guardrail config (what may be edited, how to test)
 mvp/
   dev_team/agent.py         the agents, the order, both gates, the resumable App
-  dev_team/prompts.py       the five instructions
+  dev_team/prompts.py       the six instructions
   dev_team/tools.py         the guarded tools and every path/command limit. Stdlib only
   dev_team/gates.py         run guards, the story gate, recording decisions (ADK side)
   dev_team/gate_logic.py    the gate decisions themselves. Stdlib only, tested in CI
   dev_team/review_tools.py  approve / request changes, and "no PR without approval"
   dev_team/search_tools.py  semantic_search, the hybrid index as a tool
+  dev_team/audit.py         AuditPlugin: what the audit trail records (ADK side)
+  dev_team/audit_log.py     how it is stored and redacted. Stdlib only, tested in CI
   dev_team/.env             settings, read by compose (git-ignored; .env.example is committed)
   code_index/               chunker, BM25, embeddings, RRF, cache, eval
   feedback/                 the feedback store and its JSONL export
   tests/                    guardrail and logic tests: try the attack, assert the refusal
   sample_site/              practice target: HTML, CSS, its own tests
   call_agent.py             REST client: send a task, answer either gate
+  run_report.py             one run's audit trail as a Markdown report
   Dockerfile                python:3.12-slim + git + ADK
   docker-compose.yml        service dev-team; mounts the repo at /app
-  secrets/  data/  workspace/   key, feedback DB, the agents' clone (all git-ignored)
+  secrets/  data/  workspace/  runs/   key, feedback DB, the agents' clone, audit trails
+                            (all git-ignored)
 .github/workflows/ci.yml    lint and the test suite
 pyproject.toml              lint configuration
 docs/POC_Fix_Agent_Design.md  the original design record, from the single-agent POC

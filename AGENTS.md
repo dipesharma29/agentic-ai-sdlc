@@ -14,7 +14,7 @@ Instructions for AI coding agents working **on** this repository.
 
 | | |
 |---|---|
-| What this is | The MVP: `dev_team`, five ADK agents that take a plain-language task, get a user story approved by a human, edit a repo, run its tests, and open a PR after a second human approval |
+| What this is | The MVP: `dev_team`, six ADK agents that take a plain-language task, get a user story approved by a human, record any architecture decision, edit a repo, run its tests, and open a PR after a second human approval |
 | Active code | `mvp/`: `dev_team/` (agents, guarded tools, gates), `code_index/` (hybrid search), `feedback/` (human decisions) |
 | Parked code | `prototype/` — the Requirements Agent. Do not extend it |
 | Where the agent runs | Docker, `adk web` on port 8000 |
@@ -107,7 +107,7 @@ the same judgement to any repo. If a test looks wrong, say so and stop.
 
 ### 6. Secrets never enter the repo or a model's context
 
-`mvp/secrets/`, `mvp/data/`, `*-key.json` and `.env` are git-ignored. Do not print token or key values,
+`mvp/secrets/`, `mvp/data/`, `mvp/runs/`, `*-key.json` and `.env` are git-ignored. Do not print token or key values,
 do not paste them into prompts, and never put a real value in `.env.example` — that file
 is committed. Placeholders only.
 
@@ -115,10 +115,11 @@ is committed. Placeholders only.
 
 ## Conventions
 
-- **Stdlib only** in `mvp/dev_team/tools.py`, `mvp/dev_team/gate_logic.py`, `mvp/feedback/`,
-  `mvp/code_index/` (apart from the lazily imported embedding call) and `mvp/call_agent.py`.
-  ADK-specific code stays thin, in `agent.py`, `gates.py`, `review_tools.py` and
-  `search_tools.py`. The container installs ADK and nothing else; a new dependency is a
+- **Stdlib only** in `mvp/dev_team/tools.py`, `mvp/dev_team/gate_logic.py`,
+  `mvp/dev_team/audit_log.py`, `mvp/feedback/`, `mvp/code_index/` (apart from the lazily
+  imported embedding call), `mvp/call_agent.py` and `mvp/run_report.py`.
+  ADK-specific code stays thin, in `agent.py`, `gates.py`, `review_tools.py`,
+  `search_tools.py` and `audit.py`. The container installs ADK and nothing else; a new dependency is a
   deliberate change to `mvp/requirements.txt` and the image.
 - **Every tool returns a dict**, never raises: `{"status": "success"|"error"|..., ...}`.
   The model reads the message and corrects itself. A raised exception is a dead end.
