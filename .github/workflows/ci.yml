@@ -37,11 +37,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      # No pip install step: poc/fix_agent/tools.py must run on the standard
+      # No pip install step: mvp/dev_team/tools.py must run on the standard
       # library alone, and the suite loads it directly. If this job ever needs
       # a dependency, that rule has been broken.
       - name: Run the guardrail suite
-        run: python -m unittest discover -s poc/tests -v
+        run: python -m unittest discover -s mvp/tests -v
 
   # The sample site's own suite is deliberately not run here. It is the target
   # the agent practises on, and a bug is planted in it on purpose before a demo,

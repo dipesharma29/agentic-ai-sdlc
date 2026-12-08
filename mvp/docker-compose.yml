@@ -1,0 +1,14 @@
+services:
+  dev-team:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ..:/app   # project; the service-account key is at mvp/secrets/ (git-ignored)
+    env_file:
+      - ./dev_team/.env
+    environment:
+      GIT_AUTHOR_NAME: "AI SDLC Dev Team"
+      GIT_AUTHOR_EMAIL: "dev-team@noreply.local"
+      GIT_COMMITTER_NAME: "AI SDLC Dev Team"
+      GIT_COMMITTER_EMAIL: "dev-team@noreply.local"
