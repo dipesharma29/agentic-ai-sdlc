@@ -521,6 +521,15 @@ class LargeRepos(GuardrailTest):
         matches = self.tools.search_code("needle")["matches"]
         self.assertTrue(any("zzz_last.txt" in m for m in matches), matches)
 
+    def test_search_skips_tool_caches(self):
+        cache = self.repo / ".pytest_cache" / "v"
+        cache.mkdir(parents=True)
+        (cache / "nodeids").write_text("tests/test_x.py::test_needle\n", encoding="utf-8")
+        (self.repo / "src" / "real.py").write_text("needle = 1\n", encoding="utf-8")
+        matches = self.tools.search_code("needle")["matches"]
+        self.assertTrue(any("real.py" in m for m in matches), matches)
+        self.assertFalse(any(".pytest_cache" in m for m in matches), matches)
+
     def test_read_file_pages_past_the_first_chunk(self):
         (self.repo / "src" / "long.txt").write_text(
             "".join(f"line {n}\n" for n in range(1, 1001)), encoding="utf-8")

@@ -1,0 +1,12 @@
+# Point the dev team at the clinic-api repository instead of the sample site.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.clinic.yml up -d --build
+#
+# Plain `docker compose up` goes back to the sample site. These values override
+# dev_team/.env; the token and the key still come from there.
+services:
+  dev-team:
+    environment:
+      TARGET_REPO: /app/mvp/workspace/clinic-api
+      GITHUB_REPO: dipesharma29/clinic-api-aisdlc
+      BASE_BRANCH: main

@@ -47,6 +47,7 @@ git clone https://github.com/dipesharma29/agentic-ai-sdlc.git mvp\workspace\agen
 | Task | Command |
 |---|---|
 | Start the team | `cd mvp; docker compose up --build` |
+| Start it on the demo API | `cd mvp; docker compose -f docker-compose.yml -f docker-compose.clinic.yml up -d --build` |
 | Chat UI | http://localhost:8000 → pick `dev_team` |
 | Send a task | `cd mvp; python call_agent.py "<task>"` |
 | Answer a gate | `python call_agent.py --approve <session_id>`, or `--reject <session_id> --comment "..."` |
@@ -120,7 +121,8 @@ is committed. Placeholders only.
   imported embedding call), `mvp/call_agent.py` and `mvp/run_report.py`.
   ADK-specific code stays thin, in `agent.py`, `gates.py`, `review_tools.py`,
   `search_tools.py` and `audit.py`. The container installs ADK and nothing else; a new dependency is a
-  deliberate change to `mvp/requirements.txt` and the image.
+  deliberate change to `mvp/requirements.txt` and the image. What a target repo's tests
+  need goes in `mvp/target-requirements.txt`, pinned to the target's own versions.
 - **Every tool returns a dict**, never raises: `{"status": "success"|"error"|..., ...}`.
   The model reads the message and corrects itself. A raised exception is a dead end.
 - **Tool docstrings are the model's API documentation.** ADK builds the function-calling

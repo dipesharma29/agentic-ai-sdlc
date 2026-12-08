@@ -20,7 +20,8 @@ from pathlib import Path
 
 # Same set as mvp/dev_team/tools.py, which cannot be imported here without its
 # TARGET_REPO side effects. tests/test_code_index.py checks the two stay equal.
-SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", ".venv"}
+SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", ".venv",
+             ".pytest_cache", ".ruff_cache", ".mypy_cache", ".tox"}
 WINDOW = 60
 OVERLAP = 10
 MAX_CLASS_LINES = 80
