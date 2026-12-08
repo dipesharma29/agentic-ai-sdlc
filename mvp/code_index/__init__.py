@@ -6,7 +6,7 @@ tests, with ``FakeEmbedder``) imports anywhere, including the Windows host where
 cannot be installed.
 
     from code_index import CodeIndex
-    hits = CodeIndex("/app/poc/workspace/agentic-ai-sdlc").search("where is GST added")
+    hits = CodeIndex("/app/mvp/workspace/agentic-ai-sdlc").search("where is GST added")
 """
 
 from .embedder import Embedder, FakeEmbedder, VertexEmbedder

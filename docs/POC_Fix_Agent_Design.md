@@ -5,7 +5,9 @@
 > works today, read [STATE.md](STATE.md); for how the built system is put
 > together, read [ARCHITECTURE.md](ARCHITECTURE.md).
 >
-> Agreed 25 November 2026.
+> Agreed 25 November 2026. The single agent it describes was removed on 8 December 2026;
+> its tools and guardrails live on in the dev team (`mvp/dev_team/tools.py`), and paths
+> here such as `poc/` refer to the layout of that time.
 
 **Goal.** Prove that one ADK agent can take a plain-language task through an API
 call, change the code, and hand the result to a human for review. No Jira in the

@@ -1,6 +1,6 @@
 """The hybrid index: chunks, BM25 and embeddings for one repository, cached on disk.
 
-Cache: one sqlite3 file per repository under ``poc/workspace/.index/`` (or
+Cache: one sqlite3 file per repository under ``mvp/workspace/.index/`` (or
 ``$CODE_INDEX_DIR``), holding
 
 - ``vectors``: one embedding per (chunk sha, embedder name). A chunk whose text has not

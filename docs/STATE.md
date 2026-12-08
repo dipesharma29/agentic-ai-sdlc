@@ -1,6 +1,8 @@
 # Project state
 
-**Last updated:** 4 December 2026 (branch `feat/multi-agent-team`, built on `demo/services-page`)
+**Last updated:** 8 December 2026 (branch `feat/mvp-layout`, which holds all the
+work since 7 December: the Reviewer merge, tool hardening, the story gate, hybrid search,
+and the `poc/` → `mvp/` rename. None of it is pushed or merged yet)
 
 What is true right now. Where something is unproven, this file says so.
 Read it before resuming work, and trust it over the READMEs.
@@ -11,11 +13,12 @@ Read it before resuming work, and trust it over the READMEs.
 
 | | |
 |---|---|
-| Active line of work | Fix Agent and the multi-agent `dev_team` — `poc/` |
+| Active line of work | The MVP: `dev_team` in `mvp/` |
+| Removed | The single-agent POC apps `fix_agent` and `fix_agent_flash`, and their Colab notebook, on 8 December 2026. Their tools live on in `mvp/dev_team/tools.py` |
 | Parked | Requirements Agent — `prototype/` |
-| Target date | MVP approximately 20 days from 25 November 2026 |
+| Next demo | Saturday 12 December 2026 |
 | External blockers | None. Docker Desktop must be running to use the local chat UI |
-| End-to-end run | Done. A plain-language task reached a reviewed, merged pull request |
+| End-to-end run | Done several times. Plain-language tasks reached reviewed pull requests; both human gates worked live |
 
 ---
 
@@ -26,21 +29,20 @@ Each row below was checked by executing something, not by reading the code.
 | Check | Result |
 |---|---|
 | Service-account key | Authenticates; Google issues an access token |
-| Vertex AI | `gemini-3.5-flash-lite`, location `global`, returned a completion |
-| GitHub token | Authenticates; has push access, so the agent can branch and open pull requests |
-| Guardrail suite | 62 tests, all passing — `python -m unittest discover -s poc/tests -q`. 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files; 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them), the token never in a git command line, search past the 500-file listing cap, `read_file` paging, head-first diffs, and branching from a freshly fetched `origin/<base>` |
-| `dev_team` human gate | Approving resumes at Code Review, inside the loop, and the loop then ends: after the approval only `code_review` (plus the loop and team wrappers) wrote events, no Coding or Testing round ran, and there was one local commit. Run on 7 December 2026 with the GitHub token blanked, on the planted member-price bug, after the Reporter was folded into Code Review. The same resume was checked earlier with a separate Reporter |
+| Vertex AI | `gemini-3.5-flash-lite`, `gemini-3.5-flash` and `gemini-embedding-001`, location `global`, all answer |
+| GitHub token | Authenticates; has push access, so the team can branch and open pull requests |
+| Test suite | 127 tests, all passing: `python -m unittest discover -s mvp/tests -q`. See the breakdown below |
+| Guardrails (62) | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
+| Gate logic (15), feedback store (25), code index (25) | All standard library, run in CI with nothing installed |
+| Story gate, live | 7 December 2026, task "Add a Microchipping service at 1500 rupees". Code Analysis submitted a story and the run paused. Sent back with a comment, the story was revised (new acceptance criterion, out-of-scope line) and resubmitted. Approved, the build loop ran. At the PR gate it was rejected, so nothing was pushed. All three decisions were saved to the feedback store with run id, commit and models. No further round ran after the rejection |
+| PR gate resume | Approving resumes at Code Review, inside the loop, and the loop then ends: no Coding or Testing round ran, and there was one local commit. Run on 7 December 2026 with the GitHub token blanked, after the Reporter was folded into Code Review |
 | `dev_team` code rules | Checked directly in the container: no approval while tests fail; no PR unless the reviewer approved |
-| `dev_team` model retry | All agents (6 at the time; now 5) retry up to 4 times. With the HTTP layer faked: a constant 429 made 5 attempts (waits 2.7, 4.6, 8.5, 16.6 s) then failed; a 400 made 1 attempt; 429, 429, then success recovered on attempt 3 |
-| `dev_team` end to end | Services bugs fixed, suite green, paused for approval, committed on approval. GitHub token blanked, so nothing was pushed. See "Multi-agent team: first runs" |
-| Lint | Clean — `ruff check .` |
-| Sample-site suite | `python poc/sample_site/run_checks.py`: builds, runs the tests, then runs `ruff check` on the sample site with CI's rules (skipped, with a notice, where ruff is not installed; the container has it). On `main`, 2 failures from the planted member-price bug, and lint OK. Checked on the host; a throwaway test file with unsorted and unused imports made it exit 1 with the ruff errors |
-| `poc/fix_agent/tools.py` | Imports on the standard library alone, with no ADK present |
-| `poc/docker-compose.yml` | Valid |
-
-An earlier version of the README said billing was not linked and that model calls
-would fail. That was true when written and is no longer true; the Vertex AI call
-above is the evidence.
+| Model retry | Every agent retries up to 4 times. With the HTTP layer faked: a constant 429 made 5 attempts (waits 2.7, 4.6, 8.5, 16.6 s) then failed; a 400 made 1 attempt; 429, 429, then success recovered on attempt 3 |
+| Hybrid search | 7 December 2026, in the container, 16 queries on this repo, recall@5: `search_code` 0.81, BM25 0.88, hybrid 0.94. `semantic_search` answered from the agents' clone (136 chunks) |
+| `mvp/` layout | 8 December 2026: the container builds and starts from `mvp/`. ADK lists `dev_team` (plus the known copies inside the agents' clone, see TODO.md). The key and clone paths resolve; `semantic_search` and the feedback store work; `ruff check .` is clean |
+| Lint | Clean: `ruff check .` |
+| Sample-site suite | `python mvp/sample_site/run_checks.py`: builds, runs the tests, then runs `ruff check` on the sample site with CI's rules. The container has ruff; on the host the lint step is skipped with a notice. It also passes under the stripped test environment |
+| `mvp/dev_team/tools.py` | Imports on the standard library alone, with no ADK present |
 
 ---
 
@@ -48,93 +50,86 @@ above is the evidence.
 
 | What | Where | Notes |
 |---|---|---|
-| Agent settings | `poc/fix_agent/.env` | The only location `docker-compose.yml` reads. A `.env` at the repository root is ignored by everything |
-| Service-account key | `poc/secrets/fix-agent-key.json` | Git-ignored twice over, by folder and by `*-key.json` |
-| Repository the agent edits | `poc/workspace/agentic-ai-sdlc/` | A separate clone, git-ignored. Not this working tree |
-| GCP project | `ai-sdlc-515307` | Service account `fix-agent@ai-sdlc-515307.iam.gserviceaccount.com`, role Vertex AI User |
+| Team settings | `mvp/dev_team/.env` | The only location `docker-compose.yml` reads. A `.env` at the repository root is ignored by everything |
+| Service-account key | `mvp/secrets/fix-agent-key.json` | Git-ignored twice over, by folder and by `*-key.json` |
+| Repository the team edits | `mvp/workspace/agentic-ai-sdlc/` | A separate clone, git-ignored. Not this working tree |
+| Feedback store | `mvp/data/feedback.db` | SQLite, git-ignored. `FEEDBACK_DB` overrides the path |
+| Search index cache | `mvp/workspace/.index/` | One sqlite file per repository, git-ignored |
+| GCP project | `ai-sdlc-515307` | Service account `fix-agent@ai-sdlc-515307.iam.gserviceaccount.com` (name kept from the POC), role Vertex AI User |
 
 ---
 
 ## What is built
 
-**Fix Agent** — `poc/fix_agent/`
+**The dev team**, `mvp/dev_team/`. How it works is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-- `agent.py`: one ADK agent with nine tools and no sub-agents. `commit_and_open_pr`
-  is wrapped in `FunctionTool(..., require_confirmation=True)`, so the framework
-  pauses for a human before anything is pushed.
-- `tools.py`: the nine tools and every guardrail, enforced in code. Standard
-  library only, so the container needs nothing beyond ADK itself.
-- `poc/tests/test_guardrails.py`: 42 tests, each of which attempts something the
-  agent must not be able to do and asserts the refusal — path traversal, editing
-  outside the allowed paths, touching protected files, editing without a branch,
-  ambiguous replacements, running anything other than the configured test command,
-  and the `creatable_paths` limits (new test files only, never `.git/`, never an
-  existing file, `*` never crossing a folder).
-
-**Dev team** — `poc/dev_team/`
-
-- Five agents on the Fix Agent's own tools: Orchestrator, Code Analysis, Coding, Testing,
-  Code Review. The order and a two-round retry cap are fixed in code with
-  `SequentialAgent` and `LoopAgent`. Each agent gets only the tools its role needs; see
-  [ARCHITECTURE.md section 8](ARCHITECTURE.md#8-the-multi-agent-team-dev_team).
-- Code Review also opens the pull request (the separate Reporter agent was removed). It
-  calls `commit_and_open_pr` only after `approve_changes`, behind the same human gate, and
-  a callback ends the loop after its turn. Run end to end on 7 December 2026 (member-price
-  bug, token blanked): approved in round 1, paused, resumed at Code Review, committed, and
-  no further round ran. One run only, on a one-line fix.
-- Code Review runs on `gemini-3.5-flash`, every other agent on `gemini-3.5-flash-lite`
-  (Coding was already on flash-lite; Orchestrator, Code Analysis and Testing moved to it).
-- An ADK `App` with resumability on, so the human gate resumes rather than restarts.
-- Reach it with `AGENT_APP=dev_team` in `call_agent.py`, or pick `dev_team` in ADK web.
-- `poc/call_agent.py`: drives the agent over ADK's REST API, including the
-  approval round trip.
-- `poc/fix_agent_flash/`: the same agent (instruction, tools, guardrails) on
-  `gemini-3.5-flash`. It appears next to `fix_agent` in the ADK web dropdown.
-  `call_agent.py` reaches it with `AGENT_APP=fix_agent_flash`; `AGENT_URL` points at
-  another ADK server.
-- `poc/sample_site/`: the practice target. A small HTML site with its own tests, plus a
-  Services and prices page generated from `data/services.json` by `build.py`, using the
-  price rules in `pricing.py`. `run_checks.py` builds the page and then runs every test;
-  it is the test command, and it is protected like `tests/`. `services.html` is
-  generated and git-ignored.
-- `poc/notebooks/fix_agent_colab.ipynb`: the same demonstration in Google Colab,
-  with no local install.
-- Docker: `python:3.12-slim` plus git, serving ADK on port 8000.
-- CI: `.github/workflows/ci.yml` runs lint and the guardrail suite on every push
-  and pull request.
+- **Agents.** Five agents: Orchestrator, Code Analysis, Coding, Testing, Code Review.
+  - The order and the retry caps are fixed in code with `SequentialAgent` and `LoopAgent`:
+    up to 2 story rounds and 2 build rounds.
+  - Each agent gets only the tools its role needs.
+- **Story gate** (`gates.py`).
+  - Code Analysis submits a user story, and a human approves it, edits it, sends it back
+    with a comment, or rejects it.
+  - No later agent runs without an approved story.
+- **PR gate.** Code Review opens the pull request only after `approve_changes`, behind
+  `FunctionTool(require_confirmation=True)`.
+- **Run guards.**
+  - A new run clears the previous run's verdicts.
+  - After the Orchestrator the work is on an `agent/*` branch, or the run stops.
+- **Feedback store** (`mvp/feedback/`).
+  - Every decision at either gate is saved.
+  - Past comments for the same repo become `lessons` for the next run.
+- **Hybrid search.** `semantic_search` (`mvp/code_index/`) sits next to `search_code`.
+- **Models.** Code Review runs on `gemini-3.5-flash`, every other agent on
+  `gemini-3.5-flash-lite`. Every model call retries on transient errors.
+- **Resumability.** An ADK `App` with resumability on, so answering a gate resumes rather
+  than restarts.
+- **`mvp/call_agent.py`.** Drives the team over ADK's REST API and answers either gate
+  (`--approve`, `--reject`, `--comment`, `--edit`).
+- **`mvp/sample_site/`: the practice target.**
+  - A small HTML site with its own tests, plus a Services page generated from
+    `data/services.json` by `build.py`, using the price rules in `pricing.py`.
+  - `run_checks.py` builds the page and then runs every test. It is the test command, and
+    it is protected like `tests/`.
+- **Docker.** `python:3.12-slim` plus git, serving ADK on port 8000. The compose service
+  is `dev-team`, and the container is `mvp-dev-team-1`.
+- **CI.** `.github/workflows/ci.yml` runs lint and the test suite on every push and pull
+  request.
 
 ---
 
 ## What is not proven
 
-1. **One task, one language, one run.** A single success is not a measurement.
-2. **Scope control.** The one live run fixed more than it was asked to; see below.
-3. **Only Python and `unittest` have been exercised.** The design is
-   language-agnostic and the mechanism supports it, but no second language has
-   been run.
-4. **`search_code` reads every file in the repository on each call.** Fine for a
-   thirty-file sandbox, untested on anything large.
-5. **The Colab notebook has not been run to completion.** Every code cell
-   compiles and the ADK call shapes were checked against version 2.15.0, but the
-   notebook has not yet been taken through a full run in Colab by a second person.
-   It covers `fix_agent` only, not `dev_team`.
-6. **The Code Review agent sending work back has not been seen live.** The rule is
-   built and checked directly, but in the runs so far the reviewer approved on the
-   first round.
-7. **The AI reviewer checks behaviour, not test quality.** On 5 December
-   `dev_team` opened its first real pull request,
-   [#4](https://github.com/dipesharma29/agentic-ai-sdlc/pull/4), from the Services
-   complaint. The fix was correct and Grooming was kept. But the Testing agent's new
-   `test_pricing_extra.py` holds a wrong expected value that is overridden by a special
-   case, its own "Wait, let's verify" reasoning as comments, and an unused import that
-   fails `ruff`. The Code Review agent approved it anyway. #4 was closed unmerged when the
-   Services bugs were replaced by a new demo bug. Two causes are fixed since: the sample
-   site's `test_command` now runs `ruff`, so lint errors fail `run_tests` before approval;
-   and `show_changes` now lists new files and includes them in the diff (before, a new
-   test file was committed without ever appearing in the diff the reviewer reads). Whether
-   the reviewer catches a badly written but passing test is still unproven.
-8. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
+1. **A handful of runs, one language.** A few successes are not a measurement. Only
+   Python and `unittest` have been exercised; the design is language-agnostic, but no
+   second language has been run.
+2. **Scope control, even with an approved story.** On 7 December the approved story said
+   explicitly not to fix unrelated failing tests. The Coding agent (flash-lite) still
+   fixed an unrelated price bug in `build.py`, and the Code Review agent (flash) approved
+   it, while noting the extra change. The story gate makes the scope explicit, but nothing
+   enforces it yet. This is still the open decision in [TODO.md](TODO.md) section 1.
+3. **The AI reviewer checks behaviour, not test quality.**
+   - On 5 December `dev_team` opened its first real pull request,
+     [#4](https://github.com/dipesharma29/agentic-ai-sdlc/pull/4). The fix was correct,
+     but the Testing agent's new test had a wrong expected value, leftover reasoning as
+     comments and an unused import, and Code Review approved it anyway.
+   - Two causes are fixed since: `run_tests` now runs `ruff`, and `show_changes` includes
+     new files.
+   - Whether the reviewer catches a badly written but passing test is still unproven.
+4. **Lessons from feedback have not yet been seen changing a run.** Decisions are saved
+   and loaded as `lessons`, but no run has yet been compared with and without them.
+5. **Hybrid search on a large repository.** The eval is 16 queries on this small repo,
+   written by us. It shows the plumbing and a signal, not a benchmark.
+6. **Model retry has only recovered from a faked 429**, not yet from a real one.
+7. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
+
+---
+
+## History
+
+The sections below record earlier runs as they happened. Some describe the single-agent
+`fix_agent`, removed on 8 December 2026; paths are given in the current `mvp/` layout.
 
 ---
 
@@ -230,13 +225,14 @@ about $2.
 ## A trap worth knowing about
 
 **The agent does not see your working tree.** It reads `TARGET_REPO`, a separate
-clone at `poc/workspace/agentic-ai-sdlc/`. A bug edited but not committed exists on
+clone at `mvp/workspace/agentic-ai-sdlc/`. A bug edited but not committed exists on
 no branch and in no clone, so the agent correctly reports that there is no such
 problem — it is reading a different copy of the file.
 
 Two consequences:
 
-1. A bug has to be committed and pulled into the clone before the agent can see it.
+1. A bug has to be committed and pushed before the agent can see it. Each run branches
+   from a freshly fetched `origin/<base>`, so a push is enough; nothing needs pulling.
 2. A test has to catch the bug, because `run_tests` is how the agent verifies itself.
    A bug no test sees means the agent is guessing.
 
