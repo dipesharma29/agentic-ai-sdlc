@@ -95,6 +95,15 @@ def pending_approval(session: dict) -> dict | None:
     return waiting[-1] if waiting else None
 
 
+def print_next_steps(session_id: str) -> None:
+    """The commands that answer the gate the run stopped at: bare, one per line, so a whole
+    line can be copied into a terminal and run."""
+    print("\nTo approve, run:")
+    print(f"python call_agent.py --approve {session_id}")
+    print("To reject, run (at the story gate, add --comment \"...\" to have it revised):")
+    print(f"python call_agent.py --reject {session_id}")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__.strip())
@@ -114,17 +123,17 @@ def main():
             sys.exit("Options are --comment \"text\" and --edit \"story\". See: python call_agent.py")
         extra = dict(zip(options[::2], options[1::2], strict=True))
         payload = {"comment": extra.get("--comment", ""), "edited_story": extra.get("--edit", "")}
-        run(session_id, [{"functionResponse": {"id": call["id"], "name": "adk_request_confirmation",
-                                               "response": {"confirmed": confirmed,
-                                                            "payload": payload}}}])
+        answer = {"functionResponse": {"id": call["id"], "name": "adk_request_confirmation",
+                                       "response": {"confirmed": confirmed, "payload": payload}}}
+        if run(session_id, [answer]):
+            print_next_steps(session_id)
         return
 
     session_id = "s-" + uuid.uuid4().hex[:8]
     post(f"/apps/{APP}/users/{USER}/sessions/{session_id}", {})
     print(f"session: {session_id}\ntask: {sys.argv[1]}\n")
     if run(session_id, [{"text": sys.argv[1]}]):
-        print(f"\nApprove:  python call_agent.py --approve {session_id}")
-        print(f"Reject:   python call_agent.py --reject {session_id}")
+        print_next_steps(session_id)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ Read it before resuming work, and trust it over the READMEs.
 | Parked | Requirements Agent — `prototype/` |
 | Next demo | Saturday 12 December 2026 |
 | External blockers | None. Docker Desktop must be running to use the local chat UI |
-| End-to-end run | Done several times. Plain-language tasks reached reviewed pull requests; both human gates worked live |
+| End-to-end run | Done several times on the sample site, and on 8 December 2026 on clinic-api, the demo API: a plain-language task became a reviewed, merged pull request with an ADR, through both human gates |
 
 ---
 
@@ -38,6 +38,7 @@ Each row below was checked by executing something, not by reading the code.
 | clinic-api | 8 December 2026, in the container: `python scripts/check.py` passes 21 tests and ruff, and writes `reports/junit.xml`. Through the team's own tools: `run_tests` returned 21 of 21 per test; editing a committed test, `.agent.json`, `requirements.txt` or anything in `scripts/` was refused; creating a new test and then editing it, and editing `app/`, were allowed; `write_doc` refused `app/notes.md` and `.agent.json` and wrote `docs/adr/0003-x.md`. With one assertion broken, `run_tests` named `tests.test_pets::test_health` as the failure. That branch was then deleted |
 | clinic-api live run | 8 December 2026, session `s-12f73d5a`, task "list a pet's upcoming appointments, optionally limited to a date range, with validation, and a 404 for unknown pets". `semantic_search` indexed the repo (71 chunks). Code Analysis read the store, routers, tests and architecture doc, and submitted a sound story: `GET /pets/{pet_id}/appointments/upcoming`, 404, `from`/`to` with 422 on bad input, docs updated. **Two findings at this stage:** `search_code` returned hits from `.pytest_cache/` (fixed: tool caches are skipped, with a test); Code Analysis left its own reasoning ("Wait, let's check…") in the analysis text (not fixed) |
 | clinic-api run, after approval | Same session. **The Architecture agent ran live for the first time:** it judged a new endpoint to be architectural, wrote `docs/adr/0003-pet-upcoming-appointments-endpoint.md` (Proposed, with Context, Decision and Consequences) and added the endpoint to `docs/architecture.md`, and wrote nothing outside `doc_paths`. Coding then added the store method and the route, and fixed its own lint failures over four test runs, each reported per test (21 of 21). **The run was then cut off:** a second approval for the already-answered story gate reached the server 7 minutes in, ADK replayed the run, and the first request was cancelled mid-Coding, so Testing and Code Review never ran. The partial code also names the query parameters `from_date`/`to_date` where the story says `from`/`to`. **Fixed in `call_agent.py`:** an approval is sent only for a gate with no answer yet, and each step is printed as it happens (ADK's `/run_sse`), so a long run no longer looks frozen |
+| clinic-api, end to end | 8 December 2026, session `s-b1e471b3`, the same task, run with the fixed `call_agent.py`. Every agent ran: Orchestrator (branched from a freshly fetched `origin/main`), Code Analysis (story approved once), Architecture (IMPACT yes; wrote `docs/adr/0003-pet-upcoming-appointments.md` and updated `docs/architecture.md`, nothing else), Coding (store method `list_upcoming_appointments`, route `GET /pets/{pet_id}/appointments/upcoming`, 5 new tests), Testing, Code Review (approved, on flash). Per-test results in every run: 21 of 21 before, then 26 of 26 at Coding, Testing and Code Review. A human approved the PR gate; the team pushed and opened [clinic-api-aisdlc#1](https://github.com/dipesharma29/clinic-api-aisdlc/pull/1), its CI passed, and a human merged it. About 2 minutes of agent time, 674K prompt and 6K output tokens. Read by a human before approval: the change matched every acceptance criterion and stayed in scope. Two small points: the new store method has no docstring, and the Testing agent added nothing, so Coding wrote both the code and its tests |
 | Architecture agent wiring | 8 December 2026, in the container: the app loads with sub-agents `orchestrator`, `define_story`, `architecture`, `build_and_verify` and the `audit` plugin |
 | Story gate, live | 7 December 2026, task "Add a Microchipping service at 1500 rupees". Code Analysis submitted a story and the run paused. Sent back with a comment, the story was revised (new acceptance criterion, out-of-scope line) and resubmitted. Approved, the build loop ran. At the PR gate it was rejected, so nothing was pushed. All three decisions were saved to the feedback store with run id, commit and models. No further round ran after the rejection |
 | PR gate resume | Approving resumes at Code Review, inside the loop, and the loop then ends: no Coding or Testing round ran, and there was one local commit. Run on 7 December 2026 with the GitHub token blanked, after the Reporter was folded into Code Review |
@@ -147,16 +148,14 @@ Each row below was checked by executing something, not by reading the code.
 5. **Hybrid search on a large repository.** The eval is 16 queries on this small repo,
    written by us. It shows the plumbing and a signal, not a benchmark.
 6. **Model retry has only recovered from a faked 429**, not yet from a real one.
-7. **The Architecture agent has run live once**, on clinic-api, and its ADR has not yet
-   been through a review. On the sample site, `doc_paths` reaches the agents' clone only
-   once pull request #8 is merged.
-8. **Per-test results have run only through direct tool calls**, on clinic-api, not yet
-   inside a full agent run.
-9. **clinic-api is not on GitHub yet.** Its repository, `dipesharma29/clinic-api-aisdlc`,
-   exists and is empty; the local repository has not been pushed, so no run can open a
-   pull request there yet.
-10. **No full run on clinic-api yet.** The first was cut off in Coding (above).
-11. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
+7. **One full run on clinic-api is one data point.** It went well; a second task, and a
+   run rejected at the story gate, are still to rehearse. On the sample site, `doc_paths`
+   reaches the agents' clone only once pull request #8 is merged.
+8. **The Testing agent's value is unproven on clinic-api.** In the end-to-end run it added
+   no tests of its own.
+9. **Rehearsing the same task again needs a fresh baseline.** The endpoint is now merged
+   into clinic-api's `main`, so the demo task would find it already done.
+10. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 
 ---
