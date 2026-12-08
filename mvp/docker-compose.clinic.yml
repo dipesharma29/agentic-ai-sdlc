@@ -8,5 +8,5 @@ services:
   dev-team:
     environment:
       TARGET_REPO: /app/mvp/workspace/clinic-api
-      GITHUB_REPO: dipesharma29/clinic-api
+      GITHUB_REPO: dipesharma29/clinic-api-aisdlc
       BASE_BRANCH: main
