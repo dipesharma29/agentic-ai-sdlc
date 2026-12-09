@@ -84,6 +84,17 @@ def _agents(records: list[dict]) -> list[str]:
     return out
 
 
+def _verdict(record: dict) -> str:
+    """What a human decision did, in the gate's own terms: a story rejected with a comment
+    was sent back to be revised, not stopped, and an edited story was approved as edited."""
+    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    if record.get("confirmed"):
+        return "approved with an edited story" if payload.get("edited_story") else "approved"
+    if record.get("gate") == "story" and payload.get("comment"):
+        return "sent back"
+    return "rejected"
+
+
 def _decisions(records: list[dict]) -> list[str]:
     """Every human decision at either gate, with its comment."""
     out = ["## Human decisions", ""]
@@ -93,8 +104,7 @@ def _decisions(records: list[dict]) -> list[str]:
     for r in decisions:
         payload = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         comment = payload.get("comment") or ""
-        verdict = "approved" if r.get("confirmed") else "rejected"
-        out.append(f"- {_clock(r['ts'])} **{r.get('gate')} gate: {verdict}**"
+        out.append(f"- {_clock(r['ts'])} **{r.get('gate')} gate: {_verdict(r)}**"
                    + (f": {comment}" if comment else ""))
     return out
 
@@ -125,8 +135,7 @@ def _row(r: dict) -> tuple | None:
         result = _tests_line(r.get("result") or {}) if is_tests else (r.get("status") or "")
         return agent, f"`{r.get('tool')}`", f"{result} {_secs(r.get('duration_ms'))}".strip()
     if event == "human_decision":
-        verdict = "approved" if r.get("confirmed") else "rejected"
-        return agent, f"**human: {r.get('gate')} gate**", verdict
+        return agent, f"**human: {r.get('gate')} gate**", _verdict(r)
     if event.endswith("_error"):
         return agent, f"**{event}**", str(r.get("error", ""))[:200]
     if event in ("run_start", "run_end"):

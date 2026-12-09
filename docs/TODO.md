@@ -44,14 +44,13 @@ Ordered by what unblocks the most. Current status lives in [STATE.md](STATE.md).
       ([clinic-api-aisdlc#1](https://github.com/dipesharma29/clinic-api-aisdlc/pull/1)) was
       merged by a human.
 - [ ] Push `feat/day4-clinic-api` and open its pull request; a human reviews and merges.
-- [ ] **Rehearse on new tasks**, since the first demo task is merged:
-  - "cancel an appointment" (a new endpoint, so an ADR);
-  - the whitespace-reason fix, rejected once at the story gate with a comment (a fix, so
-    IMPACT: no);
-  - "a list of vets, and booking only with a listed vet" as the live demo task.
-  - Record the best run as a fallback.
+- [x] **Rehearsals**, each PR closed unmerged: "cancel an appointment" (found a data-loss
+      bug, fixed in clinic-api #4); a fix sent back once at the story gate; and the demo
+      task, "a list of vets", approved with an edited story. Results in STATE.md.
+- [x] Old GitHub tokens revoked; one fine-grained token for both repositories.
 - [ ] Write a short demo script.
-- [ ] Confirm the old GitHub tokens are revoked (see Known issues).
+- [ ] Record the best run as a fallback video.
+- [ ] Final dry run on Friday.
 
 ---
 
@@ -89,10 +88,12 @@ The design's central claim, still untested.
 
 ## Known issues
 
-- [ ] **Revoke the old GitHub tokens.** A new fine-grained token, limited to
-      `agentic-ai-sdlc` and `clinic-api-aisdlc` with Contents and Pull requests, has been
-      in use since 8 December 2026. The older token, once written into a loose file, and
-      one shared in a chat should both be revoked; that is not yet confirmed.
+- [x] **Old GitHub tokens revoked** (8 December 2026). One fine-grained token, limited to
+      `agentic-ai-sdlc` and `clinic-api-aisdlc` with Contents and Pull requests.
+- [ ] **The web UI can answer a gate only with approve or reject.** A comment or an edited
+      story needs `call_agent.py` with `AGENT_USER=user`. The web UI also has no guard
+      against answering an already-answered gate, which replays the run: refresh the page
+      after a gate instead of clicking a stale button.
 - [ ] **The agents' clone can drift.** On 7 December its local `main` was 7 commits ahead
       and 12 behind `origin/main`, after the remote history was rewritten. Runs now branch
       from a freshly fetched `origin/<base>`, so this no longer matters for new work. To

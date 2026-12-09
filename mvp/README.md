@@ -122,6 +122,20 @@ python call_agent.py --approve <session_id> --edit "As a clerk, I want ..."
 
 It pauses again before the pull request; `--approve` or `--reject` answers that too.
 
+For a long or quoted comment or story, put it in a UTF-8 file and use `--comment-file` or
+`--edit-file`: Windows PowerShell 5.1 splits arguments that contain double quotes.
+
+The web UI can only approve or reject a gate. To send a story back with a comment, or
+approve an edited story, for a run started in the web UI, answer from here with the web
+UI's user and session id:
+
+```powershell
+$env:AGENT_USER = "user"; python call_agent.py --approve <session_id> --edit-file story.txt
+```
+
+After answering a gate, refresh the web UI page. Its old buttons stay on screen, and
+clicking one answers the gate a second time, which makes ADK replay the run.
+
 Under the hood: `POST /apps/dev_team/users/<user>/sessions/<id>` creates a session,
 `POST /run` sends the task, and each gate is answered with a `functionResponse` to
 `adk_request_confirmation` carrying `{"confirmed": ..., "payload": {...}}`.

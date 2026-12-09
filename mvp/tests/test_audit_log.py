@@ -115,7 +115,7 @@ class Report(unittest.TestCase):
         self.assertIn("**Task:** Add an appointments endpoint", report)
         self.assertIn("failed: 2 passed, 1 failed, 0 skipped of 3", report)
         self.assertIn("FAILED `t::test_x`: boom", report)
-        self.assertIn("**story gate: rejected**: Add paging", report)
+        self.assertIn("**story gate: sent back**: Add paging", report)
         self.assertIn("**pr gate: approved**", report)
         self.assertIn("| code_analysis | 1 | 40.0s | 1000 | 200 |", report)
         self.assertIn("tool_error", report)
@@ -129,6 +129,22 @@ class Report(unittest.TestCase):
         trail = _trail() + [{"seq": 9, "ts": "2026-12-08T10:00:09+00:00", "event": "model_call",
                              "agent": "coding", "prompt_tokens": "***", "output_tokens": None}]
         self.assertIn("| **total** | | | 1000 | 200 |", run_report.render(trail))
+
+    def test_each_kind_of_gate_answer_is_named(self):
+        def decision(gate, confirmed, payload):
+            return {"event": "human_decision", "gate": gate, "confirmed": confirmed,
+                    "payload": payload}
+        cases = [
+            (decision("story", True, {"comment": "", "edited_story": ""}), "approved"),
+            (decision("story", True, {"edited_story": "As a clerk"}), "approved with an edited story"),
+            (decision("story", False, {"comment": "Add paging"}), "sent back"),
+            (decision("story", False, {"comment": ""}), "rejected"),
+            (decision("pr", False, {"comment": "Not now"}), "rejected"),
+            (decision("pr", True, None), "approved"),
+        ]
+        for record, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(run_report._verdict(record), expected)
 
     def test_an_empty_trail_says_so(self):
         self.assertIn("empty", run_report.render([]))
