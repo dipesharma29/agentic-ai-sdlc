@@ -8,6 +8,10 @@ Usage:
                                                # dev_team story: send it back to revise
   python call_agent.py --approve <session_id> --edit "As a ..., I want ..."
                                                # dev_team story: approve an edited story
+  python call_agent.py --approve <session_id> --edit-file story.txt
+  python call_agent.py --reject  <session_id> --comment-file comment.txt
+                                               # the same, with the text read from a file:
+                                               # no quoting problems for long or quoted text
 
 Each agent step is printed as it happens. A run takes minutes; leave it running.
 Pressing Ctrl+C disconnects, and ADK then stops the run.
@@ -15,6 +19,9 @@ Pressing Ctrl+C disconnects, and ADK then stops the run.
 Optional environment variables:
   AGENT_APP  which ADK app to use (default dev_team)
   AGENT_URL  where ADK is running (default http://localhost:8000)
+  AGENT_USER the ADK user the session belongs to (default dipesh). Sessions started in the
+             ADK web UI belong to "user"; set AGENT_USER=user to answer their gates here,
+             e.g. with --comment or --edit, which the web UI cannot send.
 """
 
 import json
@@ -22,9 +29,10 @@ import os
 import sys
 import urllib.request
 import uuid
+from pathlib import Path
 
 BASE = os.getenv("AGENT_URL", "http://localhost:8000").rstrip("/")
-APP, USER = os.getenv("AGENT_APP", "dev_team"), "dipesh"
+APP, USER = os.getenv("AGENT_APP", "dev_team"), os.getenv("AGENT_USER", "dipesh")
 
 # Windows consoles default to cp1252, which cannot print characters such as the rupee sign.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -95,6 +103,36 @@ def pending_approval(session: dict) -> dict | None:
     return waiting[-1] if waiting else None
 
 
+OPTIONS = {"--comment": "comment", "--edit": "edited_story",
+           "--comment-file": "comment", "--edit-file": "edited_story"}
+
+
+def gate_payload(options: list[str]) -> dict:
+    """The payload a gate answer carries, from the options after the session id.
+
+    --comment and --edit take the text itself; --comment-file and --edit-file read it from a
+    UTF-8 file, which avoids shell quoting (Windows PowerShell 5.1 splits arguments that
+    contain double quotes).
+
+    Raises:
+        ValueError: an unknown option, a missing value, or the same field given twice.
+        OSError: a file that cannot be read.
+    """
+    if len(options) % 2 or any(o not in OPTIONS for o in options[::2]):
+        raise ValueError("Options are --comment, --edit, --comment-file and --edit-file, "
+                         "each followed by one value")
+    payload = {"comment": "", "edited_story": ""}
+    seen = set()
+    for option, value in zip(options[::2], options[1::2], strict=True):
+        field = OPTIONS[option]
+        if field in seen:
+            raise ValueError(f"The {field} was given twice")
+        seen.add(field)
+        text = Path(value).read_text(encoding="utf-8-sig") if option.endswith("-file") else value
+        payload[field] = text.strip()
+    return payload
+
+
 def print_next_steps(session_id: str) -> None:
     """The commands that answer the gate the run stopped at: bare, one per line, so a whole
     line can be copied into a terminal and run."""
@@ -118,11 +156,10 @@ def main():
             sys.exit("No approval is waiting in that session: it was already answered, or the "
                      "run is still going. Answering twice would replay the run.")
         confirmed = sys.argv[1] == "--approve"
-        options = sys.argv[3:]
-        if len(options) % 2 or any(o not in ("--comment", "--edit") for o in options[::2]):
-            sys.exit("Options are --comment \"text\" and --edit \"story\". See: python call_agent.py")
-        extra = dict(zip(options[::2], options[1::2], strict=True))
-        payload = {"comment": extra.get("--comment", ""), "edited_story": extra.get("--edit", "")}
+        try:
+            payload = gate_payload(sys.argv[3:])
+        except (ValueError, OSError) as e:
+            sys.exit(f"{e}. See: python call_agent.py")
         answer = {"functionResponse": {"id": call["id"], "name": "adk_request_confirmation",
                                        "response": {"confirmed": confirmed, "payload": payload}}}
         if run(session_id, [answer]):

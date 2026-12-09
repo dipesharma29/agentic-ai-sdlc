@@ -9,6 +9,7 @@ Run from the repository root::
 """
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,34 @@ class PendingApproval(unittest.TestCase):
     def test_a_session_with_no_gate_or_no_events_has_nothing_pending(self):
         self.assertIsNone(call_agent.pending_approval({"events": [{"content": None}]}))
         self.assertIsNone(call_agent.pending_approval({}))
+
+
+class GatePayload(unittest.TestCase):
+    """What an answer to a gate carries."""
+
+    def test_no_options_is_a_plain_answer(self):
+        self.assertEqual(call_agent.gate_payload([]), {"comment": "", "edited_story": ""})
+
+    def test_text_options(self):
+        payload = call_agent.gate_payload(["--comment", " Add paging ", "--edit", "As a clerk"])
+        self.assertEqual(payload, {"comment": "Add paging", "edited_story": "As a clerk"})
+
+    def test_text_from_a_file_keeps_quotes_and_lines(self):
+        story = 'USER STORY: As a clerk...\n- "dr. iyer" is Dr. Iyer\n'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "story.txt"
+            path.write_text(story, encoding="utf-8-sig")  # Notepad's BOM is dropped
+            payload = call_agent.gate_payload(["--edit-file", str(path)])
+        self.assertEqual(payload["edited_story"], story.strip())
+
+    def test_bad_options_are_refused(self):
+        for options in (["--comment"], ["--approve", "x"], ["--edit", "a", "--edit-file", "b"]):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                call_agent.gate_payload(options)
+
+    def test_a_missing_file_is_an_error(self):
+        with self.assertRaises(OSError):
+            call_agent.gate_payload(["--comment-file", "no/such/file.txt"])
 
 
 if __name__ == "__main__":
