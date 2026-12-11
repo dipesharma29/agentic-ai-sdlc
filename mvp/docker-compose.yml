@@ -1,14 +1,42 @@
+# Host ports are configurable because 8000 is often taken:
+#   ADK_PORT=8080 CONSOLE_PORT=8090 docker compose up -d --build
 services:
   dev-team:
     build: .
     ports:
-      - "8000:8000"
+      - "${ADK_PORT:-8000}:8000"
     volumes:
       - ..:/app   # project; the service-account key is at mvp/secrets/ (git-ignored)
+      - ./dev_team:/opt/agents/dev_team
     env_file:
       - ./dev_team/.env
+    # ADK scans its agents folder recursively on every /list-apps. Serving /app/mvp made
+    # it walk console/web/node_modules and the workspace clones (minutes per call), so
+    # it serves /opt/agents, where dev_team alone is mounted (ADK skips symlinks).
+    # PYTHONPATH keeps the team's sibling packages (feedback, code_index) importable from
+    # /app/mvp, and AUDIT_DIR keeps the audit trail in mvp/runs/ where the console reads it.
+    command: ["adk", "web", "--host", "0.0.0.0", "--port", "8000", "/opt/agents"]
     environment:
+      PYTHONPATH: /app/mvp
+      AUDIT_DIR: /app/mvp/runs
       GIT_AUTHOR_NAME: "AI SDLC Dev Team"
       GIT_AUTHOR_EMAIL: "dev-team@noreply.local"
       GIT_COMMITTER_NAME: "AI SDLC Dev Team"
       GIT_COMMITTER_EMAIL: "dev-team@noreply.local"
+
+  # The AI DLC console (console/SPEC.md): runs, both human gates, stories, feedback, usage.
+  # Same image; it talks to the team over ADK's REST API inside the compose network.
+  console:
+    build: .
+    working_dir: /app/mvp
+    command: ["uvicorn", "console.server:app", "--host", "0.0.0.0", "--port", "8090"]
+    ports:
+      - "${CONSOLE_PORT:-8090}:8090"
+    volumes:
+      - ..:/app
+    env_file:
+      - ./dev_team/.env
+    environment:
+      ADK_URL: "http://dev-team:8000"
+    depends_on:
+      - dev-team

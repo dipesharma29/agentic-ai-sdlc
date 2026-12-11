@@ -1,0 +1,355 @@
+// Typed client for the console backend. Shapes follow mvp/console/SPEC.md ("API").
+
+export type RunStatus =
+  | "running"
+  | "waiting_story"
+  | "waiting_pr"
+  | "pr_opened"
+  | "committed"
+  | "stopped"
+  | "failed"
+  | "finished";
+
+export type GateKind = "story" | "pr";
+
+export interface TokenPair {
+  prompt: number;
+  output: number;
+}
+
+export interface TestCounts {
+  passed: number;
+  failed: number;
+  total: number;
+}
+
+export interface RunSummary {
+  id: string;
+  task: string;
+  status: RunStatus;
+  started_at: string | null;
+  ended_at: string | null;
+  duration_ms: number | null;
+  tokens: TokenPair;
+  cost_usd: number;
+  pr_url: string | null;
+  current_agent: string | null;
+  tests: TestCounts | null;
+  gate: GateKind | Gate | null;
+  priced?: boolean;
+  /** Why the console stopped driving the run (its stream error), when it did. */
+  last_error?: string | null;
+}
+
+export type StageKey =
+  | "orchestrator"
+  | "code_analysis"
+  | "story_gate"
+  | "architecture"
+  | "coding"
+  | "testing"
+  | "code_review"
+  | "pr_gate";
+
+export type StageState = "pending" | "active" | "done" | "waiting" | "skipped" | "failed";
+
+export interface Stage {
+  key: StageKey | string;
+  label: string;
+  state: StageState;
+  rounds: number;
+  duration_ms: number | null;
+}
+
+export interface StoryBody {
+  user_story: string;
+  acceptance_criteria: string[];
+  out_of_scope: string;
+  text: string;
+}
+
+export interface Gate {
+  kind: GateKind;
+  /** Null when the gate is known only from the audit trail (ADK down or unaware): it cannot be answered. */
+  call_id: string | null;
+  story: StoryBody | null;
+  pr: { title: string; body: string } | null;
+  /** Revision round the gate is in (1-based); null or absent when unknown. */
+  round?: number | null;
+  /** Rounds the team allows; null or absent when unknown. */
+  max_rounds?: number | null;
+  /** False in the last round: the gate can only be approved or rejected. Absent (older backend) means true. */
+  can_send_back?: boolean;
+}
+
+export type TimelineKind = "agent" | "tool" | "model" | "decision" | "error" | "run";
+
+export interface TimelineItem {
+  seq: number;
+  ts: string;
+  agent: string | null;
+  kind: TimelineKind;
+  title: string;
+  detail: string | null;
+  status: string | null;
+  duration_ms: number | null;
+}
+
+export interface TestFailure {
+  test: string;
+  message: string;
+}
+
+export interface TestResult {
+  ts: string;
+  agent: string | null;
+  status: string;
+  total: number | null;
+  passed: number | null;
+  failed: number | null;
+  skipped: number | null;
+  failures: TestFailure[];
+}
+
+export interface AgentUsage {
+  agent: string;
+  /** Sent on a run's usage; the /api/usage agent rows have no model. */
+  model?: string | null;
+  prompt: number;
+  output: number;
+  cost_usd: number;
+  duration_ms: number | null;
+  turns: number;
+  priced?: boolean;
+}
+
+export interface ModelUsage {
+  model: string;
+  prompt: number;
+  output: number;
+  cost_usd: number;
+  priced?: boolean;
+}
+
+export interface RunUsage {
+  by_agent: AgentUsage[];
+  by_model: ModelUsage[];
+  total: { prompt: number; output: number; cost_usd: number };
+}
+
+export type StoryVerdict = "approved" | "approved_edited" | "sent_back" | "rejected" | "pending";
+
+export interface StoryVersion {
+  version: number;
+  proposed_at: string | null;
+  user_story: string;
+  acceptance_criteria: string[];
+  out_of_scope: string;
+  verdict: StoryVerdict;
+  comment: string | null;
+  final_text: string | null;
+}
+
+export interface RunDecision {
+  ts: string;
+  gate: GateKind;
+  verdict: string;
+  comment: string | null;
+}
+
+export interface Changes {
+  branch: string | null;
+  new_files: string[];
+  diff: string;
+  /** The backend cut the diff short. */
+  truncated?: boolean;
+}
+
+export interface RunDetail extends Omit<RunSummary, "gate"> {
+  stages: Stage[];
+  gate: Gate | null;
+  timeline: TimelineItem[];
+  tests_results?: TestResult[];
+  usage: RunUsage;
+  stories: StoryVersion[];
+  decisions: RunDecision[];
+  changes: Changes | null;
+}
+
+/** On the detail endpoint `tests` is the list of run_tests results (SPEC), not the counts. */
+export type RunDetailWire = Omit<RunDetail, "tests" | "tests_results"> & {
+  tests: TestResult[] | TestCounts | null;
+  /** Counts of the latest run_tests result, computed by the backend. */
+  tests_summary?: TestCounts | null;
+};
+
+export type GateAction = "approve" | "edit" | "send_back" | "reject";
+
+export interface GateAnswer {
+  action: GateAction;
+  comment?: string;
+  edited_story?: string;
+  call_id?: string;
+}
+
+export interface Health {
+  adk: "up" | "down";
+  adk_url: string;
+  target_repo: string | null;
+  github_repo: string | null;
+  audit_dir: string;
+  feedback_db: string;
+}
+
+export interface StoryRow {
+  run_id: string;
+  task: string;
+  version: number;
+  verdict: StoryVerdict;
+  user_story: string;
+  acceptance_criteria: string[];
+  out_of_scope: string;
+  comment: string | null;
+  proposed_at: string | null;
+}
+
+export interface FeedbackDecision {
+  id: number | string;
+  repo: string | null;
+  stage: GateKind;
+  decision: "approved" | "changes_requested" | "rejected";
+  comment: string | null;
+  story: string | null;
+  /** ADK invocation id of the run that answered the gate. Not a console run id: never link it. */
+  run_id: string | null;
+  /** The console run (ADK session) the decision belongs to; null when no audit trail names it. */
+  session_id?: string | null;
+  /** That run's task; "" when unknown. */
+  task?: string;
+  agent_models: unknown;
+  commit: string | null;
+  created_at: string;
+}
+
+export interface UsageReport {
+  total: { runs: number; prompt: number; output: number; cost_usd: number };
+  by_day: { day: string; runs: number; cost_usd: number; tokens: number }[];
+  by_model: ModelUsage[];
+  by_agent: AgentUsage[];
+  runs: { id: string; task: string; started_at: string | null; cost_usd: number; tokens: number | TokenPair }[];
+}
+
+export interface Prices {
+  currency: string;
+  as_of: string;
+  note?: string;
+  unit?: string;
+  models: Record<string, { input_per_m: number; output_per_m: number }>;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.status = status;
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: { Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
+    });
+  } catch {
+    throw new ApiError(0, "The console server is not reachable. Check that it is running on port 8090.");
+  }
+  const text = await res.text();
+  let body: unknown = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, detailOf(body) ?? `Request failed with status ${res.status}.`);
+  }
+  return body as T;
+}
+
+export function detailOf(body: unknown): string | null {
+  if (body && typeof body === "object" && "detail" in body) {
+    const d = (body as { detail: unknown }).detail;
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) {
+      return d
+        .map((x) => (x && typeof x === "object" && "msg" in x ? String((x as { msg: unknown }).msg) : String(x)))
+        .join("; ");
+    }
+  }
+  if (typeof body === "string" && body.trim()) return body.trim().slice(0, 300);
+  return null;
+}
+
+/** Normalise the detail payload: the SPEC names the run_tests list `tests`. */
+export function normaliseRun(wire: RunDetailWire): RunDetail {
+  const tests = wire.tests;
+  const list = Array.isArray(tests) ? tests : [];
+  const counts: TestCounts | null = Array.isArray(tests)
+    ? (wire.tests_summary ?? countsFromResults(tests))
+    : (tests ?? null);
+  const { tests_summary: _summary, ...rest } = wire;
+  return {
+    ...rest,
+    stages: wire.stages ?? [],
+    timeline: wire.timeline ?? [],
+    stories: wire.stories ?? [],
+    decisions: wire.decisions ?? [],
+    usage: wire.usage ?? { by_agent: [], by_model: [], total: { prompt: 0, output: 0, cost_usd: 0 } },
+    changes: wire.changes ?? null,
+    tests: counts,
+    tests_results: list,
+  };
+}
+
+/** The newest run_tests result that has counts. The backend sends the list in time order. */
+export function latestTestResult(results: TestResult[]): TestResult | null {
+  for (let i = results.length - 1; i >= 0; i--) {
+    if (results[i].total != null) return results[i];
+  }
+  return null;
+}
+
+/** Counts of the latest run_tests result. */
+export function countsFromResults(results: TestResult[]): TestCounts | null {
+  const last = latestTestResult(results);
+  if (!last || last.total == null) return null;
+  return { passed: last.passed ?? 0, failed: last.failed ?? 0, total: last.total };
+}
+
+/** Gate kind of a summary row, whatever form the backend sends it in. */
+export function gateKindOf(gate: RunSummary["gate"]): GateKind | null {
+  if (!gate) return null;
+  if (typeof gate === "string") return gate;
+  return gate.kind;
+}
+
+const enc = encodeURIComponent;
+
+export const api = {
+  health: () => request<Health>("/api/health"),
+  runs: () => request<RunSummary[]>("/api/runs"),
+  startRun: (task: string) =>
+    request<{ id: string }>("/api/runs", { method: "POST", body: JSON.stringify({ task }) }),
+  run: async (id: string) => normaliseRun(await request<RunDetailWire>(`/api/runs/${enc(id)}`)),
+  answerGate: (id: string, answer: GateAnswer) =>
+    request<unknown>(`/api/runs/${enc(id)}/gate`, { method: "POST", body: JSON.stringify(answer) }),
+  stories: () => request<StoryRow[]>("/api/stories"),
+  feedback: (gate?: GateKind) => request<FeedbackDecision[]>(`/api/feedback${gate ? `?gate=${gate}` : ""}`),
+  usage: () => request<UsageReport>("/api/usage"),
+  prices: () => request<Prices>("/api/prices"),
+};

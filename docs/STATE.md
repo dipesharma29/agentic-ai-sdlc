@@ -1,8 +1,8 @@
 # Project state
 
-**Last updated:** 8 December 2026 (branch `feat/rehearsal-fixes`: the three demo
-rehearsals and what they changed. Everything before it is merged to `main`, up to the demo
-API target as pull request #9)
+**Last updated:** 11 December 2026 (branch `feat/console`: the AI DLC console, PR-gate
+send-back with a reason, story files, and the round limits at both gates. Everything
+before it is merged to `main`, up to pull request #10)
 
 What is true right now. Where something is unproven, this file says so.
 Read it before resuming work, and trust it over the READMEs.
@@ -50,6 +50,8 @@ Each row below was checked by executing something, not by reading the code.
 | Hybrid search | 7 December 2026, in the container, 16 queries on this repo, recall@5: `search_code` 0.81, BM25 0.88, hybrid 0.94. `semantic_search` answered from the agents' clone (136 chunks) |
 | `mvp/` layout | 8 December 2026: the container builds and starts from `mvp/`. ADK lists `dev_team` (plus the known copies inside the agents' clone, see TODO.md). The key and clone paths resolve; `semantic_search` and the feedback store work; `ruff check .` is clean |
 | Lint | Clean: `ruff check .` |
+| AI DLC console | 11 December 2026, `mvp/console/` (FastAPI + React, see `console/SPEC.md` and `console/DESIGN.md`), served on port 8090 by the `console` compose service. Started a real clinic-api run from the console (session `s-3de8bed4`, the vets task): the timeline updated live, the run stopped at the story gate with the story, criteria, out of scope and round 1 of 2, and Usage priced it at $0.014 (estimate from list prices). Gate answers through the console, the PR-gate send-back and the story file in the target repo are covered by unit tests with a fake model and a fake ADK, but **not yet seen live** |
+| ADK start-up | `adk web` now serves `/opt/agents`, where compose mounts `dev_team` alone. Serving `/app/mvp` made every `/list-apps` walk `console/web/node_modules` and the workspace clones (5 minutes, then 37 s); it now takes 0.2 s and lists only `dev_team` |
 | Sample-site suite | `python mvp/sample_site/run_checks.py`: builds, runs the tests, then runs `ruff check` on the sample site with CI's rules. The container has ruff; on the host the lint step is skipped with a notice. It also passes under the stripped test environment |
 | `mvp/dev_team/tools.py` | Imports on the standard library alone, with no ADK present |
 

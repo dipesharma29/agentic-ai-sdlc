@@ -1,7 +1,7 @@
 """Dev team: the AI SDLC MVP, a team of agents that turns a task into a reviewed pull request.
 
     Orchestrator -> [ Code Analysis + story gate ] x up to 2 -> Architecture
-                 -> [ Coding -> Testing -> Code Review + PR gate ] x up to 2
+                 -> [ Coding -> Testing -> Code Review + PR gate ] x up to 3
 
 The order and the retry cap are fixed here in code (SequentialAgent and LoopAgent), not
 left to a model. Every agent uses the same guarded tools (tools.py); what differs is
@@ -16,7 +16,9 @@ which tools each one is given:
 - only the Code Review agent can reach GitHub, behind a human confirmation and its own
   approval in this run (approval re-runs the tests and is refused if they fail);
 - nothing after Code Analysis runs unless a human approved its user story (gates.py), and
-  every human decision at either gate is saved to the feedback store.
+  every human decision at either gate is saved to the feedback store;
+- a human who rejects the pull request with a reason sends the work back for another
+  build round, with the reason in the Coding, Testing and Code Review prompts.
 
 SequentialAgent and LoopAgent are deprecated in ADK 2.15 in favour of Workflow, and still
 fully supported there. Moving to Workflow is a later change; see docs/ARCHITECTURE.md.
@@ -34,7 +36,7 @@ from google.adk.models import Gemini
 from google.adk.tools import FunctionTool
 from google.genai import types
 
-from . import gates, prompts, tools
+from . import gate_logic, gates, prompts, tools
 from .audit import AuditPlugin
 from .review_tools import (
     approve_changes,
@@ -49,9 +51,16 @@ from .search_tools import semantic_search
 # takes a shortcut that flash catches.
 TEAM_MODEL = os.getenv("TEAM_MODEL", "gemini-3.5-flash-lite")
 REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-3.5-flash")
-MAX_REVIEW_ROUNDS = 2
-# Code Analysis writes the story; a human may send it back with a comment this many times.
-MAX_STORY_ROUNDS = 2
+# Build rounds: a review's request for changes, or a human sending the PR back with a
+# reason, starts another. 3 so that a PR sent back in round 2 still gets a round. A PR sent
+# back in the last round has none left: record_pr_decision treats it as a rejection (the run
+# stops), and the console offers no send-back there. The number lives in gate_logic so the
+# console (standard library only) reads the same one.
+MAX_REVIEW_ROUNDS = gate_logic.MAX_REVIEW_ROUNDS
+# Story rounds: Code Analysis writes the story; a human sending it back with a comment
+# starts another round. A story sent back in the last round has none left: submit_story
+# treats it as a rejection (the run stops), and the console offers no send-back there.
+MAX_STORY_ROUNDS = gate_logic.MAX_STORY_ROUNDS
 
 # Vertex AI can briefly refuse a call (429 RESOURCE_EXHAUSTED) when shared capacity is
 # busy. Without retry options the client makes exactly one attempt, so one refusal ends
@@ -98,7 +107,8 @@ analyst = Agent(
     # Human gate 1: submit_story pauses the run until a person decides on the story.
     tools=[*READ_TOOLS, tools.run_tests, gates.submit_story],
     output_key="analysis",
-    before_agent_callback=gates.require_not_blocked,
+    # Also counts the story round (a resumed turn is not a new one).
+    before_agent_callback=gates.start_story_round,
     after_agent_callback=gates.end_story_loop,
 )
 
@@ -120,7 +130,8 @@ developer = Agent(
     instruction=prompts.DEVELOPER,
     tools=[*READ_TOOLS, tools.edit_file, tools.create_file, tools.run_tests, tools.show_changes],
     output_key="implementation",
-    before_agent_callback=gates.require_story_approved,
+    # Also lifts the hold on approval that a PR send-back set (a new round has begun).
+    before_agent_callback=gates.start_build_round,
 )
 
 tester = Agent(
@@ -148,7 +159,8 @@ reviewer = Agent(
     before_agent_callback=gates.require_story_approved,
     # Code-level rule: no PR unless this agent approved in this run.
     before_tool_callback=require_review_approval,
-    # Saves the human's answer at the PR gate to the feedback store.
+    # Saves the human's answer at the PR gate to the feedback store; a rejection with a
+    # reason sends the work back to Coding (pr_feedback).
     after_tool_callback=gates.record_pr_decision,
     # Ends the loop once the turn is over, including a turn resumed after the PR gate.
     after_agent_callback=end_loop_if_approved,
