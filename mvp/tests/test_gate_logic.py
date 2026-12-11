@@ -47,6 +47,87 @@ class StoryOutcome(unittest.TestCase):
             self.assertEqual(logic.story_outcome(False, payload, STORY)[0], logic.REJECTED, payload)
 
 
+class PrOutcome(unittest.TestCase):
+    """The PR gate: approve, send back to Coding with a reason, or stop."""
+
+    def test_approve(self):
+        self.assertEqual(logic.pr_outcome(True, {"comment": ""}), (logic.APPROVED, ""))
+
+    def test_reject_with_a_reason_sends_the_work_back(self):
+        self.assertEqual(logic.pr_outcome(False, {"comment": "  Keep the old API  "}),
+                         (logic.CHANGES_REQUESTED, "Keep the old API"))
+
+    def test_reject_without_a_reason_stops_the_run(self):
+        for payload in (None, {}, {"comment": "   "}, {"comment": None}, "no", ["x"]):
+            self.assertEqual(logic.pr_outcome(False, payload), (logic.REJECTED, ""), payload)
+
+    def test_a_send_back_keeps_the_build_loop_going_with_the_reason(self):
+        updates = logic.pr_state_updates(logic.CHANGES_REQUESTED, "Keep the old API")
+        # end_loop_if_approved ends the loop only on an approved verdict.
+        self.assertEqual(updates[logic.REVIEW_VERDICT], logic.CHANGES_REQUESTED)
+        self.assertEqual(updates[logic.PR_FEEDBACK], "Keep the old API")
+        self.assertIs(updates[logic.PR_SENT_BACK], True)
+
+    def test_approve_or_stop_change_no_state_so_the_loop_ends_as_before(self):
+        self.assertEqual(logic.pr_state_updates(logic.APPROVED, "nice"), {})
+        self.assertEqual(logic.pr_state_updates(logic.REJECTED, ""), {})
+
+    def test_pr_feedback_belongs_to_one_run(self):
+        self.assertIn(logic.PR_FEEDBACK, logic.RUN_KEYS)
+        self.assertIn(logic.PR_SENT_BACK, logic.RUN_KEYS)
+        self.assertIn(logic.BUILD_ROUND, logic.RUN_KEYS)
+
+    def test_rounds_left_until_the_last_build_round(self):
+        self.assertEqual(logic.MAX_REVIEW_ROUNDS, 3)
+        self.assertTrue(logic.rounds_left(1))
+        self.assertTrue(logic.rounds_left(2))
+        self.assertFalse(logic.rounds_left(3))
+        self.assertFalse(logic.rounds_left(4))
+        self.assertFalse(logic.rounds_left(2, max_rounds=2))
+        for unknown in (None, "2", True):  # not counted: behave as before rounds were counted
+            self.assertTrue(logic.rounds_left(unknown), unknown)
+
+    def test_a_send_back_in_the_last_round_stops_the_run_and_keeps_the_reason(self):
+        self.assertEqual(logic.pr_send_back_outcome(logic.CHANGES_REQUESTED, "Fix it", 2),
+                         (logic.CHANGES_REQUESTED, "Fix it"))
+        self.assertEqual(logic.pr_send_back_outcome(logic.CHANGES_REQUESTED, "Fix it", 3),
+                         (logic.REJECTED, "Fix it"))
+        self.assertEqual(logic.pr_send_back_outcome(logic.CHANGES_REQUESTED, "Fix it", None),
+                         (logic.CHANGES_REQUESTED, "Fix it"))
+        # A stop changes no state, so the loop ends as for any rejection.
+        self.assertEqual(logic.pr_state_updates(logic.REJECTED, "Fix it"), {})
+        for verdict in (logic.APPROVED, logic.REJECTED):
+            self.assertEqual(logic.pr_send_back_outcome(verdict, "", 3), (verdict, ""))
+
+
+class StoryRounds(unittest.TestCase):
+    """The story gate: a send-back in the last story round has no revision left."""
+
+    def test_story_rounds_belong_to_one_run(self):
+        self.assertEqual(logic.MAX_STORY_ROUNDS, 2)
+        self.assertIn(logic.STORY_ROUND, logic.RUN_KEYS)
+        self.assertIn(logic.STORY_ASKED, logic.RUN_KEYS)
+
+    def test_a_new_turn_is_a_new_round_and_a_resumed_turn_is_not(self):
+        self.assertEqual(logic.next_story_round(None, resuming=False), 1)
+        self.assertEqual(logic.next_story_round(1, resuming=True), 1)
+        self.assertEqual(logic.next_story_round(1, resuming=False), 2)
+        # A resume with no round counted (state lost or older session) still counts one.
+        self.assertEqual(logic.next_story_round(None, resuming=True), 1)
+        for odd in ("1", True, 1.0):
+            self.assertEqual(logic.next_story_round(odd, resuming=False), 1, odd)
+
+    def test_a_send_back_in_the_last_story_round_stops_the_run_and_keeps_the_comment(self):
+        self.assertEqual(logic.story_send_back_outcome(logic.CHANGES_REQUESTED, "Add paging", 1),
+                         (logic.CHANGES_REQUESTED, "Add paging"))
+        self.assertEqual(logic.story_send_back_outcome(logic.CHANGES_REQUESTED, "Add paging", 2),
+                         (logic.REJECTED, "Add paging"))
+        self.assertEqual(logic.story_send_back_outcome(logic.CHANGES_REQUESTED, "Add paging", None),
+                         (logic.CHANGES_REQUESTED, "Add paging"))
+        for verdict in (logic.APPROVED, logic.REJECTED):
+            self.assertEqual(logic.story_send_back_outcome(verdict, "", 2), (verdict, ""))
+
+
 class BlockedReason(unittest.TestCase):
     """No agent after the gate runs without an approved story, and nothing old counts."""
 

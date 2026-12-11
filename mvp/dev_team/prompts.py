@@ -4,7 +4,8 @@ Each agent sees the shared task state through ADK's template variables:
 {plan}, {analysis}, {implementation?}, {test_report?}, {review?}, {review_verdict?},
 {lessons?} (past human decisions on this repo), {architecture?} (the Architecture
 agent's assessment), {story_feedback?} (a human's comment on
-a story sent back) and {approved_story?} (the story a human approved at gate 1).
+a story sent back), {approved_story?} (the story a human approved at gate 1) and
+{pr_feedback?} (a human's reason for sending the pull request back at gate 2).
 A trailing "?" means the key may not exist yet (for example, no review in round one).
 Do not put literal curly braces anywhere else in these strings: ADK would read them as
 template variables.
@@ -128,7 +129,11 @@ The Architecture agent's assessment. Respect its GUIDANCE:
 Feedback from the Code Review agent on your previous attempt, if any:
 {review?}
 
-1. If there is review feedback above, address every point in it first.
+A human's reason for sending the pull request back, if any. It outranks the review
+feedback above; address it fully:
+{pr_feedback?}
+
+1. If there is a human's reason or review feedback above, address every point in it first.
 2. Implement the proposed changes with edit_file (exact text, matching once) and
    create_file for new files. Match the existing style. Change only what the plan needs.
 3. Fix the real cause. Never delete or disable data, features or tests to make a test
@@ -142,7 +147,8 @@ Feedback from the Code Review agent on your previous attempt, if any:
    NOTES: anything you could not do.
 
 Protected files, including existing tests, will be refused by the tools. Do not try to
-work around a refusal; report it.
+work around a refusal; report it. docs/stories/ holds the approved story, written by the
+system: leave it alone.
 """
 
 TESTER = _SHARED + """
@@ -161,8 +167,13 @@ The Architecture agent's assessment. Respect its GUIDANCE:
 What the Coding agent reports:
 {implementation?}
 
+A human's reason for sending the pull request back, if any. Make sure the behaviour it
+asks for is tested:
+{pr_feedback?}
+
 1. Call run_tests and record the full result.
-2. Check the plan's ACCEPTANCE against the existing tests. If a behaviour the plan
+2. Check the plan's ACCEPTANCE, and the human's reason above if any, against the existing
+   tests. If a behaviour the plan
    requires has no test, add one with create_file as a NEW file whose name starts with
    test_ in the existing tests folder, following the style of the tests already there.
    Then run_tests again.
@@ -199,10 +210,17 @@ What the Coding agent reports:
 What the Testing agent reports:
 {test_report?}
 
+A human's reason for sending the previous pull request back, if any. Approve only if the
+change now addresses it fully:
+{pr_feedback?}
+
 1. Call show_changes and read the whole diff. Read any file you need for context.
 2. Check, in this order:
    SCOPE: every change serves the approved story and the plan; each acceptance criterion
-   is met and tested; nothing out of scope was touched.
+   is met and tested; nothing out of scope was touched. A new docs/stories/*.md file is
+   the approved story, written by the system, not by an agent: it is expected in the diff
+   and is never out of scope.
+   HUMAN FEEDBACK: if a human sent the pull request back, the reason is addressed.
    CORRECTNESS: the root causes are fixed, not hidden.
    NO SHORTCUTS: no data, records, features or tests were deleted or disabled to make
    tests pass. Compare data files before and after with care.
