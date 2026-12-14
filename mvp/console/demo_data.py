@@ -10,7 +10,9 @@ The runs, against the clinic-api demo target:
   tests failed, round 2 passed, the review approved and a human approved the PR;
 - s-demo0002: waiting at the story gate, after an earlier version was sent back;
 - s-demo0003: waiting at the PR gate;
-- s-demo0004: failed, a model error ended it during Coding.
+- s-demo0004: failed, a model error ended it during Coding. Its model calls carry no reply
+  text, like a trail written before audit.py recorded it, so the console falls back to the
+  ADK session for the dashboard's messages.
 
 Agent, tool and model names are those of dev_team/agent.py. Standard library only, apart
 from feedback.store (also standard library).
@@ -23,6 +25,7 @@ from pathlib import Path
 
 from feedback.store import Decision, SqliteFeedbackStore
 
+TRAIL_FORMAT = 2  # dev_team/audit_log.TRAIL_FORMAT; a test checks they match
 LITE, FLASH = "gemini-3.5-flash-lite", "gemini-3.5-flash-001"
 REPO = "dipesharma29/clinic-api-aisdlc"
 ROUTER, PAGING_TEST = "app/routers/appointments.py", "tests/test_appointments_paging.py"
@@ -34,11 +37,15 @@ OVERLOADED = "ServerError: 503 UNAVAILABLE. The model is overloaded. Please try 
 class Trail:
     """Builds one session's records with a moving clock."""
 
-    def __init__(self, session: str, start: datetime):
-        self.session, self.now, self.records = session, start, []
+    def __init__(self, session: str, start: datetime, legacy: bool = False):
+        """legacy: written like a trail from before model_call records carried text (no
+        trail_format on run_start)."""
+        self.session, self.now, self.records, self.legacy = session, start, [], legacy
 
     def add(self, event: str, seconds: float = 1.0, **fields) -> dict:
         self.now += timedelta(seconds=seconds)
+        if event == "run_start" and not self.legacy:
+            fields = {**fields, "trail_format": TRAIL_FORMAT}
         record = {"ts": self.now.isoformat(timespec="milliseconds"), "seq": len(self.records) + 1,
                   "event": event, "session": self.session, **fields}
         self.records.append(record)
@@ -53,9 +60,11 @@ class Trail:
         self.now = max(self.now, started + timedelta(seconds=seconds))
         self.add("agent_end", 0.1, agent=name, duration_ms=round((self.now - started).total_seconds() * 1000))
 
-    def model(self, agent: str, prompt: int, output: int, model: str = LITE, seconds: float = 4) -> None:
-        self.add("model_call", seconds, agent=agent, model=model, prompt_tokens=prompt,
-                 output_tokens=output, total_tokens=prompt + output)
+    def model(self, agent: str, prompt: int, output: int, model: str = LITE, text: str = "") -> None:
+        """A model call of four seconds; text is the reply's text, as dev_team/audit.py records
+        it (omitted when the reply was only function calls)."""
+        self.add("model_call", 4, agent=agent, model=model, prompt_tokens=prompt,
+                 output_tokens=output, total_tokens=prompt + output, **({"text": text} if text else {}))
 
     def tool(self, agent: str, tool: str, args: dict, result: dict, seconds: float = 0.4) -> None:
         self.add("tool_call", 0.05, agent=agent, tool=tool, args=args)
@@ -135,7 +144,10 @@ def finished_run(start: datetime) -> Trail:
                        {"status": "success", "files": ["app/main.py", "app/routers/appointments.py"]}),
         lambda: t.tool("orchestrator", "create_branch", {"name": "agent/appointments-paging"},
                        {"status": "success", "branch": "agent/appointments-paging"}),
-        lambda: t.model("orchestrator", 7100, 380),
+        lambda: t.model("orchestrator", 7100, 380, text=(
+            "Plan: add limit and offset query parameters to GET /appointments (default 100, max 200), "
+            "return a page with next_offset, and cover it with tests. Branch "
+            "agent/appointments-paging created.")),
     ])
     t.add("agent_start", 0.1, agent="define_story")
     t.agent("code_analysis", 48, [
@@ -145,7 +157,9 @@ def finished_run(start: datetime) -> Trail:
         lambda: t.tool("code_analysis", "read_file", {"path": "app/routers/appointments.py"},
                        {"status": "success", "lines": 41}),
         lambda: t.tool("code_analysis", "run_tests", {}, _tests("passed", 18, 0), seconds=6.1),
-        lambda: t.model("code_analysis", 14800, 940),
+        lambda: t.model("code_analysis", 14800, 940, text=(
+            "GET /appointments returns every row with no limit (app/routers/appointments.py, line 14). "
+            "The 18 existing tests pass. I propose a paged response and submit the story for review.")),
         lambda: t.tool("code_analysis", "submit_story", STORY_1,
                        {"status": "pending", "message": "Waiting for a human to review the story."}),
     ])
@@ -161,14 +175,17 @@ def finished_run(start: datetime) -> Trail:
                        {"status": "approved", "message": "Approved.", "story": EDITED_1}),
         lambda: t.add("human_decision", 0.05, agent="code_analysis", gate="story", confirmed=True,
                       payload={"comment": "Added the empty-page case.", "edited_story": EDITED_1}),
-        lambda: t.model("code_analysis", 15600, 120),
+        lambda: t.model("code_analysis", 15600, 120,
+                        text="The story is approved, with the empty-page case added."),
     ])
     t.add("agent_end", 0.1, agent="define_story", duration_ms=6400)
     t.agent("architecture", 19, [
         lambda: t.model("architecture", 8400, 310),
         lambda: t.tool("architecture", "read_file", {"path": "docs/architecture.md"},
                        {"status": "success", "lines": 88}),
-        lambda: t.model("architecture", 11200, 260),
+        lambda: t.model("architecture", 11200, 260, text=(
+            "No architecture change: paging is local to one router and adds no dependency. "
+            "No decision record needed.")),
     ])
     t.add("agent_start", 0.1, agent="build_and_verify")
     # Round 1: the paging test fails on the last page.
@@ -179,7 +196,9 @@ def finished_run(start: datetime) -> Trail:
         lambda: t.tool("coding", "edit_file", {"path": "app/schemas.py", "old": "...", "new": "..."},
                        {"status": "success", "path": "app/schemas.py"}),
         lambda: t.tool("coding", "run_tests", {}, _tests("passed", 18, 0), seconds=6.4),
-        lambda: t.model("coding", 16900, 600),
+        lambda: t.model("coding", 16900, 600, text=(
+            "Added limit and offset to list_appointments and an AppointmentPage schema. "
+            "All 18 tests pass.")),
     ])
     t.agent("testing", 52, [
         lambda: t.model("testing", 13100, 1580),
@@ -188,7 +207,9 @@ def finished_run(start: datetime) -> Trail:
         lambda: t.tool("testing", "run_tests", {}, _tests(
             "failed", 22, 1, [("tests/test_appointments_paging.py::test_offset_past_end_is_empty",
                                "AssertionError: assert 422 == 200")]), seconds=7.0),
-        lambda: t.model("testing", 15800, 420),
+        lambda: t.model("testing", 15800, 420, text=(
+            "Added tests/test_appointments_paging.py with 4 tests. One fails: an offset past the end "
+            "answers 422 instead of an empty page.")),
     ])
     t.agent("code_review", 41, [
         lambda: t.model("code_review", 18200, 640, model=FLASH),
@@ -201,7 +222,8 @@ def finished_run(start: datetime) -> Trail:
         lambda: t.tool("code_review", "request_changes",
                        {"reason": "An offset past the end must return an empty page, not 422."},
                        {"status": "changes_requested"}),
-        lambda: t.model("code_review", 19400, 180, model=FLASH),
+        lambda: t.model("code_review", 19400, 180, model=FLASH, text=(
+            "Changes requested: an offset past the end must return an empty page, as the story says.")),
     ])
     # Round 2: fixed.
     t.agent("coding", 38, [
@@ -245,7 +267,8 @@ def finished_run(start: datetime) -> Trail:
                         "pr_url": f"https://github.com/{REPO}/pull/14"}, seconds=4.8),
         lambda: t.add("human_decision", 0.05, agent="code_review", gate="pr", confirmed=True,
                       payload={"comment": "", "edited_story": ""}),
-        lambda: t.model("code_review", 24800, 90, model=FLASH),
+        lambda: t.model("code_review", 24800, 90, model=FLASH,
+                        text=f"Pull request opened: https://github.com/{REPO}/pull/14"),
     ])
     t.add("agent_end", 0.1, agent="build_and_verify", duration_ms=9300)
     t.add("agent_end", 0.1, agent="dev_team", duration_ms=9500)
@@ -301,7 +324,9 @@ def story_gate_run(start: datetime) -> Trail:
         lambda: t.add("human_decision", 0.05, agent="code_analysis", gate="story", confirmed=False,
                       payload={"comment": "Keep the row: mark it cancelled with a reason, and say what "
                                           "happens when it is cancelled twice.", "edited_story": ""}),
-        lambda: t.model("code_analysis", 14100, 880),
+        lambda: t.model("code_analysis", 14100, 880, text=(
+            "Revising the story: keep the row, mark it cancelled with a reason, and answer 409 "
+            "when it is cancelled twice.")),
         lambda: t.tool("code_analysis", "read_file", {"path": "app/models.py"},
                        {"status": "success", "lines": 64}),
         lambda: t.tool("code_analysis", "submit_story", STORY_2B,
@@ -318,7 +343,9 @@ def pr_gate_run(start: datetime) -> Trail:
     t = Trail("s-demo0003", start)
     t.add("run_start", 0, invocation="e-3e40", task="The pets list should sort by name, case-insensitive.")
     t.add("agent_start", 0.1, agent="dev_team")
-    t.agent("orchestrator", 15, [lambda: t.model("orchestrator", 5400, 300)])
+    t.agent("orchestrator", 15, [lambda: t.model(
+        "orchestrator", 5400, 300,
+        text="Plan: sort GET /pets by lower(name). Branch agent/pets-sort-by-name created.")])
     t.add("agent_start", 0.1, agent="define_story")
     story = {"user_story": "As a receptionist, I want pets listed by name regardless of case, so that I "
                            "find a pet quickly.",
@@ -357,7 +384,9 @@ def pr_gate_run(start: datetime) -> Trail:
         lambda: t.tool("testing", "run_tests", {}, _tests("passed", 19, 0)),
     ])
     t.agent("code_review", 36, [
-        lambda: t.model("code_review", 16100, 410, model=FLASH),
+        lambda: t.model("code_review", 16100, 410, model=FLASH, text=(
+            "The diff sorts by lower(name) and adds a test for mixed case. Tests pass: 19 of 19. "
+            "Approving, then asking a human to open the PR.")),
         lambda: t.tool("code_review", "show_changes", {}, {
             "status": "success", "branch": "agent/pets-sort-by-name",
             "new_files": ["tests/test_pets_sorting.py", "docs/stories/s-demo0003.md"],
@@ -382,7 +411,7 @@ def pr_gate_run(start: datetime) -> Trail:
 
 def failed_run(start: datetime) -> Trail:
     """A model error ends the run during Coding. One older trail's tokens are masked."""
-    t = Trail("s-demo0004", start)
+    t = Trail("s-demo0004", start, legacy=True)
     t.add("run_start", 0, invocation="e-5a60", task="Add an owner phone number to the pet record.")
     t.add("agent_start", 0.1, agent="dev_team")
     t.agent("orchestrator", 14, [

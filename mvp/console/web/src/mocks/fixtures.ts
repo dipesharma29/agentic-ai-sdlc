@@ -7,8 +7,10 @@ import type {
   RunDetailWire,
   RunSummary,
   StoryRow,
+  TeamGraph,
   UsageReport,
 } from "../api";
+import { FALLBACK_GRAPH } from "../graph";
 
 export const health: Health = {
   adk: "up",
@@ -144,7 +146,30 @@ export const runDetail: RunDetailWire = {
     ],
     by_model: [{ model: "gemini-3.5-flash", prompt: 12_000, output: 431, cost_usd: 0.0219 }],
     total: { prompt: 12_500, output: 451, cost_usd: 0.0219 },
+    series: [
+      { seq: 3, ts: "2026-12-11T09:30:02Z", agent: "code_analysis", prompt: 3_900, output: 100, cost_usd: 0.007 },
+      { seq: 4, ts: "2026-12-11T09:30:03Z", agent: "code_analysis", prompt: 12_500, output: 451, cost_usd: 0.0219 },
+    ],
   },
+  graph_state: {
+    agents: {
+      orchestrator: { state: "done", calls: 1, tokens: { prompt: 500, output: 20 }, cost_usd: 0, duration_ms: 4200, rounds: 1 },
+      code_analysis: { state: "waiting", calls: 2, tokens: { prompt: 12_000, output: 431 }, cost_usd: 0.0219, duration_ms: 31_000, rounds: 1 },
+    },
+    tools: {
+      "code_analysis/read_file": { calls: 1, last_status: "success", active: false, last_args: "index.html", last_result: "<html>…", last_ts: "2026-12-11T09:30:04Z" },
+      "code_analysis/list_files": { calls: 1, last_status: "error", active: false, last_args: "{}", last_result: "not found", last_ts: "2026-12-11T09:30:05Z" },
+      "code_analysis/submit_story": { calls: 1, last_status: "pending", active: false, last_args: "story", last_result: null, last_ts: "2026-12-11T09:30:06Z" },
+    },
+    active_agent: null,
+    active_tool: null,
+  },
+  messages: [
+    { seq: 2, ts: "2026-12-11T09:30:01Z", agent: "orchestrator", text: "Plan: add a contact page.\nThen link it from the header." },
+    { seq: 6, ts: "2026-12-11T09:30:05Z", agent: "code_analysis", text: "<b>Not bold</b> The site has no contact page yet." },
+  ],
+  messages_source: "trail",
+  max_seq: 6,
   stories: [
     {
       version: 1,
@@ -170,6 +195,23 @@ export const runDetail: RunDetailWire = {
   decisions: [{ ts: "2026-12-11T09:32:00Z", gate: "story", verdict: "sent_back", comment: "Name the fields." }],
   changes: { branch: "agent/contact-page", new_files: ["contact.html"], diff },
 };
+
+/** A finished run (not live): the dashboard offers replay. */
+export const finishedDetail: RunDetailWire = {
+  ...runs[1],
+  gate: null,
+  stages: runDetail.stages.map((st) => ({ ...st, state: "done" as const, rounds: st.key === "coding" ? 2 : 1 })),
+  timeline: runDetail.timeline.slice(0, 5),
+  tests: [],
+  usage: runDetail.usage,
+  stories: [],
+  decisions: [],
+  changes: null,
+  messages: [{ seq: 3, ts: "2026-12-10T14:01:00Z", agent: "coding", text: "Fixed the footer links." }],
+  max_seq: 10,
+};
+
+export const graph: TeamGraph = { ...FALLBACK_GRAPH, source: "live" };
 
 export const stories: StoryRow[] = runDetail.stories.map((s) => ({
   run_id: runDetail.id,
@@ -237,6 +279,8 @@ export const routes: Record<string, unknown> = {
   "/api/health": health,
   "/api/runs": runs,
   [`/api/runs/${runDetail.id}`]: runDetail,
+  [`/api/runs/${finishedDetail.id}`]: finishedDetail,
+  "/api/graph": graph,
   "/api/stories": stories,
   "/api/feedback": feedback,
   "/api/usage": usage,

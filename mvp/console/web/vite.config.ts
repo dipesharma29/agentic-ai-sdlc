@@ -15,6 +15,9 @@ export default defineConfig(({ mode }) => {
     build: { outDir: "dist", emptyOutDir: true },
     test: {
       environment: "jsdom",
+      // page tests render the whole app (React Flow included); under a full parallel run the
+      // first one in a file can pass 5 s on a slow machine
+      testTimeout: 15000,
       include: ["src/**/*.test.{ts,tsx}"],
     },
   };

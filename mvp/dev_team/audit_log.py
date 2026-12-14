@@ -13,7 +13,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 DEFAULT_DIR = Path(__file__).resolve().parents[1] / "runs"
+# The trail format, written on every run_start. 2: model_call records carry the reply's
+# "text" when it has any, so a reader can tell a reply with no text from an older trail.
+TRAIL_FORMAT = 2
 MAX_STRING = 1500
+MAX_REPLY = 4000
+# Keys allowed a longer string than MAX_STRING: a model reply, masked and cut by reply_text.
+LONG_FIELDS = {"text": MAX_REPLY}
 MAX_ITEMS = 50
 REDACTED = "***"
 # Keys whose values are never written, whatever they hold.
@@ -35,32 +41,59 @@ def _known_secrets() -> list[str]:
     return [v for v in values if len(v) >= 8]
 
 
-def redact(value, secrets: list[str] | None = None):
+def reply_text(parts, secrets: list[str] | None = None) -> str:
+    """A model reply's text for the trail: the text parts joined, thought parts and function
+    calls left out, secrets masked, then cut to MAX_REPLY characters with a trailing "…"
+    when cut. "" when none. Masking comes first: a secret across the cut would otherwise
+    be written in part, and a partial secret matches neither the known values nor the
+    patterns.
+
+    Args:
+        parts: the reply's content parts (any objects with optional .text and .thought), or None.
+        secrets: exact secret strings to mask; defaults to those in the environment.
+    """
+    text = "".join(p.text for p in parts or [] if getattr(p, "text", None)
+                   and not getattr(p, "thought", None)).strip()
+    text = mask(text, secrets)
+    return text if len(text) <= MAX_REPLY else text[:MAX_REPLY - 1] + "…"
+
+
+def mask(text: str, secrets: list[str] | None = None) -> str:
+    """text with known secret values and credential-looking values replaced, not cut.
+
+    Args:
+        text: any string.
+        secrets: exact secret strings to mask; defaults to those in the environment.
+    """
+    for secret in _known_secrets() if secrets is None else secrets:
+        text = text.replace(secret, REDACTED)
+    return SECRET_VALUE.sub(REDACTED, text)
+
+
+def redact(value, secrets: list[str] | None = None, limit: int = MAX_STRING):
     """A copy of value that is safe to write: secret keys and values masked, long strings
     and long lists cut, anything else turned into text.
 
     Args:
         value: any JSON-like value (dict, list, str, number, bool, None) or other object.
         secrets: exact secret strings to mask; defaults to those in the environment.
+        limit: the longest string kept whole; keys in LONG_FIELDS get their own.
     """
     secrets = _known_secrets() if secrets is None else secrets
     if isinstance(value, dict):
         return {str(k): (REDACTED if SECRET_KEY.search(str(k)) and str(k) not in NOT_SECRET
-                         else redact(v, secrets))
+                         else redact(v, secrets, LONG_FIELDS.get(str(k), MAX_STRING)))
                 for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        items = [redact(v, secrets) for v in value[:MAX_ITEMS]]
+        items = [redact(v, secrets, limit) for v in value[:MAX_ITEMS]]
         if len(value) > MAX_ITEMS:
             items.append(f"... {len(value) - MAX_ITEMS} more")
         return items
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    text = str(value)
-    for secret in secrets:
-        text = text.replace(secret, REDACTED)
-    text = SECRET_VALUE.sub(REDACTED, text)
-    if len(text) > MAX_STRING:
-        text = f"{text[:MAX_STRING]}... [{len(text) - MAX_STRING} more characters]"
+    text = mask(str(value), secrets)
+    if len(text) > limit:
+        text = f"{text[:limit]}... [{len(text) - limit} more characters]"
     return text
 
 

@@ -166,8 +166,15 @@ describe("timeline titles", () => {
 
   it("leaves text that is not JSON alone", () => {
     expect(humanDetail("index.html")).toBe("index.html");
-    expect(humanDetail('{"path": "a…')).toBe('{"path": "a…');
+    expect(humanDetail("{ not json")).toBe("{ not json");
     expect(toolLabel("submit_story")).toBe("Submit story");
+  });
+
+  it("reads the pairs a cut JSON object still has, instead of showing raw JSON", () => {
+    expect(humanDetail('{"path": "a…')).toBe("path: a…");
+    expect(humanDetail('{"title": "Add vets", "draft": false, "body": "Long \\"quoted\\" te…')).toBe(
+      'title: Add vets, draft: false, body: Long "quoted" te…',
+    );
   });
 });
 

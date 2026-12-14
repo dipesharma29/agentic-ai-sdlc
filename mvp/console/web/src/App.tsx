@@ -1,9 +1,10 @@
 import { createContext, useContext } from "react";
-import { NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api, type Health, type RunSummary } from "./api";
 import { useResource, type Resource } from "./hooks";
 import { needsHuman } from "./status";
 import { ToastProvider } from "./components/ui";
+import DashboardPage from "./pages/Dashboard";
 import RunsPage from "./pages/Runs";
 import RunDetailPage from "./pages/RunDetail";
 import StoriesPage from "./pages/Stories";
@@ -35,7 +36,7 @@ export default function App() {
       <ToastProvider>
         <Shell>
           <Routes>
-            <Route path="/" element={<Navigate to="/runs" replace />} />
+            <Route path="/" element={<DashboardPage />} />
             <Route path="/runs" element={<RunsPage />} />
             <Route path="/runs/:id" element={<RunDetailPage />} />
             <Route path="/stories" element={<StoriesPage />} />
@@ -54,6 +55,8 @@ function Shell({ children }: { children: React.ReactNode }) {
   const waiting = (runs.data ?? []).filter((r) => needsHuman(r.status)).length;
   const h = health.data;
   const repo = h?.github_repo || h?.target_repo || null;
+  const { pathname } = useLocation();
+  const dashboard = pathname === "/";
   const statusTitle = h ? `ADK ${h.adk}${repo ? `, ${repo}` : ""}` : undefined;
   return (
     <div className="shell">
@@ -66,6 +69,11 @@ function Shell({ children }: { children: React.ReactNode }) {
         </div>
         <nav aria-label="Pages">
           <ul className="nav">
+            <li>
+              <NavLink to="/" end>
+                Dashboard
+              </NavLink>
+            </li>
             <li>
               <NavLink to="/runs">
                 <span>Runs</span>
@@ -103,7 +111,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           </span>
         </div>
       </aside>
-      <main id="main" className="content" tabIndex={-1}>
+      <main id="main" className={dashboard ? "content content-dash" : "content"} tabIndex={-1}>
         {children}
       </main>
     </div>

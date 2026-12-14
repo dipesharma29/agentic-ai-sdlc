@@ -1710,3 +1710,1113 @@ input {
 .textarea[aria-invalid="true"]:focus-visible {
   border-color: var(--danger-solid);
 }
+
+/* =====================================================================
+   Dashboard (DASHBOARD_SPEC.md): run + stream | team graph | tokens
+   ===================================================================== */
+
+.content.content-dash {
+  max-width: none;
+  padding: var(--space-4);
+}
+
+.dash {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr) 300px;
+  grid-template-areas: "left centre right";
+  gap: var(--space-4);
+  height: calc(100dvh - 2rem);
+  min-height: 560px;
+}
+.dash-left {
+  grid-area: left;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  min-width: 0;
+}
+.dash-centre {
+  grid-area: centre;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  min-width: 0;
+}
+.dash-right {
+  grid-area: right;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--border-subtle);
+  padding-left: var(--space-4);
+  /* the scrollbar appearing must not narrow the panel and push numbers out */
+  scrollbar-gutter: stable;
+}
+.dash-h {
+  margin: 0 0 var(--space-3);
+}
+
+.dash-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+.dash-picker .select {
+  min-width: 0;
+  height: 32px;
+  text-overflow: ellipsis;
+}
+.dash-warn {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--text-1);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+}
+
+.dash-prompt {
+  flex: none;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-3);
+}
+.dash-prompt .textarea {
+  min-height: 88px;
+  max-height: 200px;
+  resize: vertical;
+}
+.dash-prompt .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-top: var(--space-1);
+}
+
+/* run header above the graph */
+.dash-run {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 32px;
+  min-width: 0;
+}
+.dash-run .badge {
+  flex: none;
+}
+.dash-task {
+  min-width: 0;
+  flex: 1;
+  font-weight: 500;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dash-replaying {
+  flex: none;
+  font-size: var(--text-md);
+  line-height: var(--lh-md);
+  font-weight: 500;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.dash-stepper {
+  display: none;
+}
+.dash-graph {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+/* ---------- Stream ---------- */
+
+.stream {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-page);
+}
+.stream-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-radius: var(--radius-lg);
+}
+.stream-scroll:focus-visible {
+  outline-offset: -2px;
+}
+.stream-scroll > .empty {
+  padding: var(--space-3) var(--space-1);
+}
+.stream-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.st-time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.st-msg {
+  padding: var(--space-3) 0 var(--space-2);
+}
+.st-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.st-author {
+  font-weight: 600;
+  color: var(--text-1);
+}
+.msg-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-1);
+  text-wrap: pretty;
+}
+.msg-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 10;
+  line-clamp: 10;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.st-agent {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-1) 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  font-weight: 500;
+  color: var(--text-2);
+}
+.st-line,
+.st-decision {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-0-5) 0;
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+}
+.st-kind {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}
+.st-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-1);
+}
+.st-tool {
+  color: var(--text-2);
+}
+.st-detail {
+  color: var(--text-3);
+}
+.st-line.bad .st-text,
+.st-line.bad .st-kind {
+  color: var(--danger-text);
+}
+/* errors say why: wrap up to three lines instead of cutting to one */
+.st-line.bad .st-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.st-tests .st-text {
+  white-space: normal;
+}
+.st-decision {
+  margin: var(--space-1) calc(-1 * var(--space-2));
+  padding: var(--space-1) var(--space-2);
+  background: var(--human-row-bg);
+  border-radius: var(--radius-sm);
+}
+.st-decision .st-text {
+  white-space: normal;
+  font-weight: 500;
+}
+.st-decision .st-kind {
+  color: var(--warning-text);
+}
+.stream-new {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-3);
+  transform: translateX(-50%);
+  z-index: var(--z-sticky);
+  box-shadow: var(--shadow-pop);
+}
+
+/* gate card ("Needs you"): pinned under the stream, never scrolls away */
+.gate-card {
+  flex: none;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-lg);
+  overflow: clip;
+  background: var(--bg-page);
+}
+.gate-card-title {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--warning-bg);
+  border-bottom: 1px solid var(--warning-border);
+  color: var(--warning-text);
+}
+.gate-card-sum {
+  padding: var(--space-3) var(--space-3) 0;
+  color: var(--text-1);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gate-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+}
+.gate-card-row .btn {
+  height: 40px;
+  padding: 0 var(--space-4);
+}
+.gate-card-link {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gate-card {
+    animation: reveal 160ms var(--ease-out-quart);
+  }
+}
+/* failure card: the same structure in the danger family */
+.gate-card.fail-card {
+  border-color: var(--danger-border);
+}
+.fail-card .gate-card-title {
+  background: var(--danger-bg);
+  border-bottom-color: var(--danger-border);
+  color: var(--danger-text);
+}
+.fail-card .gate-card-sum {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+/* ---------- Team graph (React Flow, restyled) ---------- */
+
+.tg {
+  position: absolute;
+  inset: 0;
+}
+.tg-loading {
+  display: grid;
+  place-items: center;
+}
+.tg .react-flow {
+  --xy-edge-stroke-default: var(--border-control);
+  --xy-attribution-background-color-default: transparent;
+  background: var(--bg-canvas);
+  font-family: var(--font-sans);
+}
+.tg .react-flow__attribution {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 6px;
+}
+.tg .react-flow__attribution a {
+  color: var(--text-3);
+}
+.tg .react-flow__pane.draggable {
+  cursor: grab;
+}
+.tg .react-flow__node {
+  cursor: default;
+}
+/* React Flow turns pointer events off for nodes that are neither draggable nor selectable;
+   agent and gate nodes hold real buttons, so they need them back. Frames stay click-through. */
+.tg .react-flow__node-agent,
+.tg .react-flow__node-gate {
+  pointer-events: all !important;
+}
+
+.tg-zoom {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: var(--z-sticky);
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-page);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.tg-zoom .btn {
+  min-width: 28px;
+  padding: 0 var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+.tg-note {
+  position: absolute;
+  left: var(--space-3);
+  top: var(--space-2);
+  z-index: var(--z-sticky);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+/* edges */
+.tg .tg-edge .react-flow__edge-path {
+  stroke-width: 1.5;
+  transition: stroke 160ms;
+}
+.tg .tg-edge-idle .react-flow__edge-path {
+  stroke: var(--border-control);
+}
+.tg .tg-edge-done .react-flow__edge-path {
+  stroke: var(--text-1);
+}
+.tg .tg-edge-active .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+.tg .tg-edge-wait .react-flow__edge-path {
+  stroke: var(--warning-solid);
+  stroke-width: 2.5;
+}
+.tg .tg-edge-back .react-flow__edge-path {
+  stroke: var(--text-3);
+  stroke-dasharray: 5 4;
+}
+
+/* loop frames */
+.tg-frame {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-page);
+  pointer-events: none;
+}
+.tg-frame-label {
+  position: absolute;
+  top: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  font-weight: 500;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* agent and gate nodes */
+.tg-agent,
+.tg-gate {
+  position: relative;
+}
+.tg-hit {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-md);
+  color: inherit;
+}
+.tg-hit:hover .tg-label {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tg-hit:focus-visible {
+  outline-offset: 4px;
+}
+.tg-circle,
+.tg-square-box {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+}
+.tg-circle {
+  border-radius: 50%;
+  border: 1.5px solid var(--border-control);
+  background: var(--bg-page);
+  transition: background-color 160ms, border-color 160ms;
+}
+.tg-square {
+  width: 28px;
+  height: 28px;
+  border-radius: 3px;
+  border: 1.5px solid var(--border-control);
+  background: var(--bg-page);
+  display: grid;
+  place-items: center;
+  transition: background-color 160ms, border-color 160ms;
+}
+.tg-circle svg,
+.tg-square svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-on-solid);
+}
+.tg-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-top: 1px;
+}
+.tg-gate .tg-text {
+  padding-top: 0;
+  justify-content: center;
+  min-height: 40px;
+}
+.tg-label {
+  font-size: var(--text-md);
+  line-height: var(--lh-md);
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.tg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tg-meta .mono {
+  font-size: var(--text-xs);
+}
+/* "beside" layout (wide panes): model and tokens on their own lines, chips to the right */
+.tg-beside .tg-text {
+  width: 150px;
+}
+.tg-beside .tg-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tg-beside .tg-meta {
+  flex-direction: column;
+}
+.tg-wait {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+/* states: agents are circles */
+.tg-agent.tg-pending .tg-label {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.tg-agent.tg-active .tg-circle {
+  border: 3px solid var(--accent);
+  background: var(--accent-bg);
+}
+.tg-agent.tg-active .tg-label {
+  color: var(--accent-text);
+}
+.tg-agent.tg-done .tg-circle {
+  background: var(--text-1);
+  border-color: var(--text-1);
+}
+/* the agent waits on its gate: a neutral ring. Amber is the gate square's alone. */
+.tg-agent.tg-waiting .tg-circle {
+  border: 3px solid var(--text-2);
+}
+.tg-agent.tg-failed .tg-circle {
+  background: var(--danger-solid);
+  border-color: var(--danger-solid);
+}
+.tg-agent.tg-failed .tg-label {
+  color: var(--danger-text);
+}
+
+/* gates are squares (people are squares); only the waiting one is amber, as in the stepper */
+.tg-gate.tg-pending .tg-label {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.tg-gate.tg-waiting .tg-square {
+  width: 32px;
+  height: 32px;
+  background: var(--warning-solid);
+  border-color: var(--warning-solid);
+  outline: 3px solid var(--warning-bg);
+}
+.tg-gate.tg-waiting .tg-label,
+.tg-gate.tg-waiting .tg-meta {
+  color: var(--warning-text);
+  font-weight: 600;
+}
+.tg-gate.tg-done .tg-square {
+  background: var(--text-1);
+  border-color: var(--text-1);
+}
+.tg-gate.tg-done .tg-meta {
+  color: var(--text-2);
+}
+.tg-gate.tg-failed .tg-square {
+  background: var(--danger-solid);
+  border-color: var(--danger-solid);
+}
+.tg-gate.tg-failed .tg-meta {
+  color: var(--danger-text);
+}
+
+/* tool chips */
+.tg-chips {
+  position: absolute;
+  /* left, top and width come from the layout */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.tg-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.tg-chip-idle {
+  color: var(--text-3);
+  border-style: dashed;
+}
+.tg-chip-n {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+.tg-chip-error {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+.tg-chip-active {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+.tg-chip-active .tg-chip-n {
+  color: var(--accent-text);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tg-chip-active::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border: 2px solid var(--accent);
+    border-radius: 6px;
+    opacity: 0;
+    animation: tg-pulse 1.6s var(--ease-out-quart) infinite;
+    pointer-events: none;
+  }
+}
+@keyframes tg-pulse {
+  0% { opacity: 0.55; transform: scale(0.96); }
+  100% { opacity: 0; transform: scale(1.08); }
+}
+.tg-chip-read {
+  padding: 0;
+}
+.tg-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 7px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.tg-chip-btn:hover {
+  background: var(--bg-subtle);
+}
+.tg-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: var(--z-popover);
+  min-width: 180px;
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1);
+  background: var(--bg-page);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop), 0 0 0 1px var(--border);
+}
+.tg-pop li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-1);
+}
+.tg-pop li.on {
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+.tg-pop .n {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+/* ---------- Node drawer ---------- */
+
+.drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-popover);
+  width: min(440px, 100vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-page);
+  border-left: 1px solid var(--border);
+  box-shadow: var(--shadow-pop);
+  overscroll-behavior: contain;
+}
+.drawer.drawer-gate {
+  width: min(640px, 100vw);
+}
+.drawer:focus-visible {
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drawer {
+    animation: drawer-in 160ms var(--ease-out-quart);
+  }
+}
+@keyframes drawer-in {
+  from { opacity: 0; transform: translateX(8px); }
+}
+.drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.drawer-head-bare {
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 0;
+}
+.drawer-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  line-height: var(--lh-lg);
+}
+.drawer-state {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-2);
+}
+.tg-word-active {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+.tg-word-waiting {
+  color: var(--warning-text);
+  font-weight: 600;
+}
+.tg-word-failed {
+  color: var(--danger-text);
+}
+.drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4) var(--space-5) var(--space-8);
+}
+.drawer-h {
+  margin: var(--space-5) 0 var(--space-2);
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+.facts dt {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-3);
+}
+.facts dd {
+  margin: 0;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.drawer-tools {
+  list-style: none;
+  padding: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.drawer-tools > li {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.drawer-tools summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  cursor: pointer;
+  list-style: none;
+}
+.drawer-tools summary::-webkit-details-marker {
+  display: none;
+}
+.drawer-tools summary .mono {
+  font-size: var(--text-sm);
+}
+.drawer-tools summary .n {
+  margin-left: auto;
+  font-size: var(--text-sm);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.drawer-tools details[open] .chev {
+  transform: rotate(90deg);
+}
+.drawer-io {
+  padding: 0 0 var(--space-3) var(--space-5);
+  display: grid;
+  gap: var(--space-1);
+}
+.drawer-io .k {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  color: var(--text-2);
+  margin-top: var(--space-1);
+}
+.drawer-io pre {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-canvas);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.drawer-msgs {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.drawer-msgs li {
+  display: grid;
+  gap: var(--space-0-5);
+}
+/* the gate panel inside the drawer: one column, nothing sticky */
+.drawer .gate {
+  margin-bottom: 0;
+}
+.drawer .gate-body {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+}
+.drawer .gate-side {
+  position: static;
+}
+.drawer .gate-head {
+  flex-wrap: wrap;
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+/* ---------- Token panel ---------- */
+
+.tp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  padding-bottom: var(--space-4);
+}
+.tp-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, auto));
+  justify-content: start;
+  column-gap: var(--space-5);
+  min-width: 0;
+}
+.tp-totals dt {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-3);
+}
+.tp-totals dd {
+  margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--lh-xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+.tp-sec h3 {
+  margin-bottom: var(--space-2);
+}
+.tp-line {
+  min-width: 0;
+}
+.tp-line svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+.tp-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.tp-bars {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.tp-bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  row-gap: var(--space-1);
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+}
+.tp-bars .k {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.tp-bars .v {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+.tp-bars .bar {
+  grid-column: 1 / -1;
+  height: 8px;
+}
+.tp-bars .bar span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+.tp-facts {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+  font-variant-numeric: tabular-nums;
+}
+.tp-link {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+}
+
+/* ---------- Replay bar ---------- */
+
+.replay {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-height: 40px;
+}
+.replay-off {
+  min-height: 24px;
+}
+.replay-play {
+  min-width: 72px;
+}
+.replay-range {
+  flex: 1;
+  /* small enough that the bar stays one row in the 400px centre column at 1280 */
+  min-width: 64px;
+  accent-color: var(--accent);
+  height: 28px;
+}
+.replay-pos {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  min-width: 7ch;
+  text-align: right;
+}
+.replay .segmented {
+  height: 28px;
+}
+.replay-err {
+  flex-basis: 100%;
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--danger-text);
+}
+
+/* ---------- Dashboard responsive ---------- */
+
+/* 1280-1439px (the projector): narrower side columns, so the team graph gets the width. */
+@media (max-width: 1439.98px) {
+  .dash {
+    grid-template-columns: 320px minmax(0, 1fr) 272px;
+  }
+}
+
+/* Below 1280px the token panel folds under the stream; the page scrolls. */
+@media (max-width: 1279.98px) {
+  .dash {
+    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      "left centre"
+      "right centre";
+    height: auto;
+  }
+  .dash-left {
+    height: calc(100dvh - 2rem);
+    min-height: 520px;
+  }
+  .dash-centre {
+    position: sticky;
+    top: var(--space-4);
+    height: calc(100dvh - 2rem);
+    min-height: 520px;
+    align-self: start;
+  }
+  .dash-right {
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: var(--space-4);
+    overflow: visible;
+  }
+}
+
+/* Below 1024px the columns stack; the stepper sums up the pipeline above the graph. */
+@media (max-width: 1023.98px) {
+  .content.content-dash {
+    padding: var(--space-4);
+  }
+  .dash {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "centre"
+      "left"
+      "right";
+  }
+  .dash-centre {
+    position: static;
+    height: auto;
+    min-height: 0;
+  }
+  .dash-stepper {
+    display: block;
+  }
+  .dash-stepper .stepper-wrap {
+    margin-bottom: var(--space-2);
+  }
+  .dash-graph {
+    flex: none;
+    height: 520px;
+  }
+  .dash-left {
+    height: auto;
+    min-height: 0;
+  }
+  .stream {
+    height: 420px;
+    flex: none;
+  }
+}
+@media (max-width: 639.98px) {
+  .dash-graph {
+    height: 420px;
+  }
+  .gate-card-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

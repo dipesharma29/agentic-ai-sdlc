@@ -6,7 +6,7 @@ records:
 - each agent's start and end, with its duration;
 - each tool call, with its arguments, status and duration (run_tests also carries the
   per-test counts when the repo writes a JUnit report);
-- each model call's token counts;
+- each model call's token counts and reply text;
 - each human decision at either gate;
 - every error.
 
@@ -26,7 +26,7 @@ from google.adk.tools import ToolContext
 from google.adk.tools.base_tool import BaseTool
 from google.genai import types
 
-from .audit_log import AuditLog
+from .audit_log import TRAIL_FORMAT, AuditLog, reply_text
 
 GATE_TOOLS = ("submit_story", "commit_and_open_pr")
 
@@ -54,7 +54,7 @@ class AuditPlugin(BasePlugin):
     async def before_run_callback(self, *, invocation_context: InvocationContext) -> None:
         self.log.write(invocation_context.session.id, "run_start",
                        invocation=invocation_context.invocation_id,
-                       task=_text(invocation_context.user_content))
+                       task=_text(invocation_context.user_content), trail_format=TRAIL_FORMAT)
 
     async def after_run_callback(self, *, invocation_context: InvocationContext) -> None:
         self.log.write(invocation_context.session.id, "run_end",
@@ -91,11 +91,13 @@ class AuditPlugin(BasePlugin):
         usage = llm_response.usage_metadata
         if usage is None:
             return
+        text = reply_text(llm_response.content.parts if llm_response.content else None)
         self.log.write(callback_context.session.id, "model_call", agent=callback_context.agent_name,
                        model=llm_response.model_version,
                        prompt_tokens=usage.prompt_token_count,
                        output_tokens=usage.candidates_token_count,
-                       total_tokens=usage.total_token_count)
+                       total_tokens=usage.total_token_count,
+                       **({"text": text} if text else {}))
 
     async def on_model_error_callback(self, *, callback_context: CallbackContext, llm_request,
                                       error: Exception) -> None:
