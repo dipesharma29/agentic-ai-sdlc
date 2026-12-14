@@ -10,3 +10,8 @@ services:
       TARGET_REPO: /app/mvp/workspace/clinic-api
       GITHUB_REPO: dipesharma29/clinic-api-aisdlc
       BASE_BRANCH: main
+  # The console only shows which repo the team works on; keep it in step.
+  console:
+    environment:
+      TARGET_REPO: /app/mvp/workspace/clinic-api
+      GITHUB_REPO: dipesharma29/clinic-api-aisdlc

@@ -1,0 +1,11 @@
+# The build only copies requirements and the console's frontend sources; the project
+# itself is mounted at run time. Keep the context small, and never send host-built
+# node_modules (Windows binaries) or secrets to the daemon.
+**/__pycache__
+**/node_modules
+console/web/dist
+workspace
+secrets
+runs
+data
+dev_team/.env

@@ -153,3 +153,31 @@ plant a bug the team can actually see, what to check afterwards, and how to rese
 runs. Two rules catch most mistakes:
 - the bug has to be committed and pushed, so a fresh branch from `origin/main` contains it;
 - a test has to catch it, because `run_tests` is how the agents prove their own work.
+
+## Console
+
+The AI DLC console (`console/`, contract in [console/SPEC.md](console/SPEC.md)) is the one
+place to start a task, watch it, answer both gates (approve, edit, send back with a
+comment, reject), read every story version, and see each run's tests, tokens and
+estimated cost. It runs as a second compose service from the same image:
+
+```powershell
+$env:ADK_PORT = "8080"; $env:CONSOLE_PORT = "8090"   # 8000 is often taken
+docker compose up -d --build                          # then open http://localhost:8090
+```
+
+The backend (`console/server.py`, FastAPI) drives each run itself, so closing the browser
+never stops one, and it never answers a gate twice. It reads the audit trails
+(`AUDIT_DIR`), the feedback store (`FEEDBACK_DB`) and ADK at `ADK_URL`
+(`http://dev-team:8000` in compose). Costs are tokens times the list prices in
+`console/prices.json`: an estimate, not a bill.
+
+To work on the UI without a model or ADK, generate demo runs (one with a PR, one at each
+gate, one failed) and point the backend at them:
+
+```powershell
+docker compose run --rm --no-deps -p 8090:8090 dev-team sh -c "python -m console.demo_data /tmp/demo && AUDIT_DIR=/tmp/demo/runs FEEDBACK_DB=/tmp/demo/feedback.db uvicorn console.server:app --host 0.0.0.0 --port 8090"
+```
+
+The frontend lives in `console/web` (`npm ci`, `npm run dev`, which proxies `/api` to port
+8090). The image builds it and serves it from `/opt/console-web`.

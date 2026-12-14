@@ -5,6 +5,8 @@ live here and not in tools.py, which must stay standard-library only.
 
 Two limits are enforced here in code rather than asked for in a prompt:
 - approval is refused while the test suite is failing;
+- approval is refused in the turn a human sent the pull request back (the next Coding
+  round lifts that hold, gates.start_build_round);
 - no pull request can be opened unless the reviewer approved in this run.
 """
 
@@ -14,11 +16,11 @@ from google.adk.agents.callback_context import CallbackContext
 from google.adk.tools import ToolContext
 from google.adk.tools.base_tool import BaseTool
 
-from . import tools
+from . import gate_logic, tools
 
-VERDICT_KEY = "review_verdict"
-APPROVED = "approved"
-CHANGES_REQUESTED = "changes_requested"
+VERDICT_KEY = gate_logic.REVIEW_VERDICT
+APPROVED = gate_logic.APPROVED
+CHANGES_REQUESTED = gate_logic.CHANGES_REQUESTED
 
 
 def approve_changes(summary: str, tool_context: ToolContext) -> dict:
@@ -28,6 +30,10 @@ def approve_changes(summary: str, tool_context: ToolContext) -> dict:
     Args:
         summary: what you checked and why the change is acceptable, in two or three sentences.
     """
+    if tool_context.state.get(gate_logic.PR_SENT_BACK):
+        return {"status": "error",
+                "message": "Cannot approve: a human just sent this pull request back. The Coding "
+                           "agent addresses the comment in the next round. End your turn."}
     result = tools.run_tests()
     if result.get("status") != "passed":
         tool_context.state[VERDICT_KEY] = CHANGES_REQUESTED
@@ -73,6 +79,11 @@ def end_loop_if_approved(callback_context: CallbackContext) -> None:
     the agent opens the pull request after approving, and that call pauses for a human.
     The LoopAgent forgets an escalation made before such a pause, so without this, the
     resumed run would start another Coding round after the pull request was opened.
+
+    When the human sends the pull request back with a reason, gates.record_pr_decision sets
+    the verdict to changes requested, so this does not escalate. LoopAgent (ADK 2.15) keeps
+    times_looped in its saved agent state across the pause, resumes at this agent, and,
+    with no escalation, starts the next iteration at Coding, if max_iterations allows.
     """
     if callback_context.state.get(VERDICT_KEY) == APPROVED:
         callback_context.actions.escalate = True
