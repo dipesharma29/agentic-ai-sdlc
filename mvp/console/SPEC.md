@@ -4,6 +4,26 @@ The one place to run the dev team, answer its two human gates with feedback, rea
 stories, and see what every run did and cost. Replaces the ADK web UI for demos.
 Built for the Saturday 12 December 2026 demo; it must work end to end on that day.
 
+## Review gates v2 (15 December)
+
+`mvp/REVIEW_GATES_SPEC.md` section 2 wins over this file where they differ. In short:
+- Gate tools: `submit_stories` (story, several stories), `submit_architecture`
+  (architecture review, new), `commit_and_open_pr` (pr). Old trails with `submit_story`
+  still read as before: one story, S1.
+- `stages` adds `design_gate` ("Architecture review (you)") after `architecture`. A gate
+  that later agents ran past with no answer is `skipped` (older runs had no design review).
+- Status `waiting_design` for an open architecture review.
+- The gate object has `story` (with `feature_summary`, `stories`, `plain_language_warnings`),
+  `architecture` and `pr` (with `tests`: `latest`, `fresh`, `new_test_files`), plus `tool`.
+- Story and design rounds count gate openings (pending results). An older
+  `submit_story` trail keeps its old count (Code Analysis turns).
+- Answers: `POST /api/runs/{id}/answer` (`/gate` still works) with `action`
+  `decide` (with `decisions`), `approve` or `reject` at the story gate; `approve`,
+  `send_back` or `reject` at the architecture and PR gates. The single-story gate of older
+  runs keeps approve, edit, send_back and reject.
+- `stories` versions and `/api/stories` rows carry `stories` (each with its verdict);
+  `decisions` rows at the stories gate carry `stories`. `/api/feedback?gate=architecture`.
+
 ## Decisions already made (by the project owner)
 
 - Full console: start a task, watch it live, answer both gates, telemetry, stories, feedback.

@@ -1,0 +1,303 @@
+"""Tests for the review gates v2 rules in mvp/dev_team/gate_logic.py: several plain-language
+stories, locking, the per-story answer, the architecture review and the PR test section.
+
+Standard library only: gate_logic.py is loaded from its path, so CI runs these with
+nothing installed.
+
+Run from the repository root::
+
+    python -m unittest discover -s mvp/tests -q
+"""
+
+import importlib.util
+import unittest
+from pathlib import Path
+
+LOGIC_PATH = Path(__file__).resolve().parents[1] / "dev_team" / "gate_logic.py"
+_spec = importlib.util.spec_from_file_location("gate_logic_v2_under_test", LOGIC_PATH)
+logic = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(logic)
+
+
+def story(sid="", title="Upcoming visits", text="As a receptionist, I want to see a pet's "
+          "upcoming visits, so that I can plan the day.", **extra) -> dict:
+    return {"id": sid, "title": title, "user_story": text,
+            "acceptance_criteria": ["Only future visits are shown"], "out_of_scope": "Billing",
+            "technical_notes": "", **extra}
+
+
+def stories(*ids, locked=()) -> list[dict]:
+    return logic.apply_locks(logic.normalize_stories([story(i) for i in ids if i not in locked]),
+                             [story(i) for i in locked])
+
+
+class Jargon(unittest.TestCase):
+
+    def test_plain_language_passes(self):
+        self.assertEqual(logic.jargon("As a receptionist, I want to see a pet's upcoming "
+                                      "visits, so that I can plan the day. Up to 20 at a time."), [])
+
+    def test_http_verbs_only_as_whole_uppercase_words(self):
+        self.assertEqual(logic.jargon("Send a GET and a DELETE"), ["GET", "DELETE"])
+        self.assertEqual(logic.jargon("I get the list, then delete one; a target"), [])
+
+    def test_technical_words_in_any_case(self):
+        text = "the Endpoint returns json via the api with a payload, a query parameter, " \
+               "a status code, http and a router"
+        self.assertEqual(logic.jargon(text), ["Endpoint", "json", "api", "payload",
+                                              "query parameter", "status code", "http"])
+
+    def test_business_numbers_and_words_pass(self):
+        for fine in ("Show the 250 most recent bookings", "Orders over $500 get free delivery",
+                     "Loads in under 300 ms", "Refund 200 euros", "Router and modem bundle offer",
+                     "Up to 50% off", "200% more", "costs 1,200 rupees", "iPhone and eBay",
+                     "open 24/7, and/or by phone"):
+            self.assertEqual(logic.jargon(fine), [], fine)
+
+    def test_code_names_and_paths(self):
+        self.assertEqual(logic.jargon("The list shows petId and ownerName"), ["petId", "ownerName"])
+        self.assertEqual(logic.jargon("Visit /pets/7 or /pets/{id}/visits"),
+                         ["/pets/7", "/pets/{id}/visits"])
+
+    def test_standalone_status_codes(self):
+        self.assertEqual(logic.jargon("It returns 404."), ["404"])
+        self.assertEqual(logic.jargon("a 422 or 200 answer"), ["422", "200"])
+        # Any 3-digit code next to a status word; a common one anywhere.
+        self.assertEqual(logic.jargon("a 418 error, then status 299"), ["418", "299"])
+        self.assertEqual(logic.jargon("Room 404 is booked"), ["404"])
+        for fine in ("1200 rows", "1,250 rows", "2.500 kg", "199 pets", "600 pets", "v404x",
+                     "in 2026"):
+            self.assertEqual(logic.jargon(fine), [], fine)
+
+    def test_backticks_file_names_and_snake_case(self):
+        self.assertEqual(logic.jargon("`x`"), ["`"])
+        self.assertEqual(logic.jargon("see store.py and config.yaml"), ["store.py", "config.yaml"])
+        self.assertEqual(logic.jargon("set pet_id and MAX_ROWS"), ["pet_id", "MAX_ROWS"])
+
+    def test_findings_name_the_story_and_skip_technical_notes_and_locked_stories(self):
+        items = logic.normalize_stories([
+            story("S1", technical_notes="GET /pets/{id} returns 404 from store.py"),
+            story("S2", title="Not-found endpoint", text="As a clerk, I want a 404"),
+            story("S3", out_of_scope="the JSON export")])
+        self.assertEqual(logic.stories_jargon(items), ["S2: 'endpoint'", "S2: '404'",
+                                                       "S3: 'JSON'"])
+        items[1]["locked"] = True
+        self.assertEqual(logic.stories_jargon(items), ["S3: 'JSON'"])
+
+    def test_criteria_are_checked(self):
+        items = logic.normalize_stories([story("S1", acceptance_criteria=["It answers 200"])])
+        self.assertEqual(logic.stories_jargon(items), ["S1: '200'"])
+
+
+class NormalizeAndCheck(unittest.TestCase):
+
+    def test_ids_are_filled_in_without_clashing(self):
+        items = logic.normalize_stories([story(), story("S1"), story(), story("s4")])
+        self.assertEqual([s["id"] for s in items], ["S2", "S1", "S3", "S4"])
+
+    def test_lists_and_strings_are_both_accepted(self):
+        [s] = logic.normalize_stories([{"title": ["A", "title"], "user_story": "As a clerk",
+                                        "acceptance_criteria": "one\n- two",
+                                        "out_of_scope": ["x", "y"], "technical_notes": None}])
+        self.assertEqual((s["title"], s["acceptance_criteria"], s["out_of_scope"],
+                          s["technical_notes"]), ("A title", ["one", "two"], "x; y", ""))
+
+    def test_objects_with_model_dump_are_read(self):
+        class Model:
+            def model_dump(self):
+                return story("S7")
+        self.assertEqual(logic.normalize_stories([Model()])[0]["id"], "S7")
+
+    def test_one_to_five_stories(self):
+        self.assertIn("1 to 5", logic.check_stories([]))
+        self.assertIn("not 6", logic.check_stories(stories(*[f"S{i}" for i in range(1, 7)])))
+        self.assertIsNone(logic.check_stories(stories("S1")))
+        self.assertIsNone(logic.check_stories(stories(*[f"S{i}" for i in range(1, 6)])))
+
+    def test_a_set_of_only_locked_stories_is_refused(self):
+        self.assertIn("already approved", logic.check_stories(stories("S1", "S2", locked=("S1", "S2"))))
+        self.assertIsNone(logic.check_stories(stories("S2", locked=("S1",))))
+
+    def test_dropped_stories_are_left_out(self):
+        kept, ignored = logic.without_dropped(logic.normalize_stories([story("S1"), story("s3")]),
+                                              ["S3"])
+        self.assertEqual(([s["id"] for s in kept], ignored), (["S1"], ["S3"]))
+        self.assertIn(logic.STORY_IDS_DROPPED, logic.RUN_KEYS)
+
+    def test_repeated_ids_and_empty_stories_are_refused(self):
+        items = logic.normalize_stories([story("S1"), story("S1")])
+        self.assertIn("repeated: S1", logic.check_stories(items))
+        self.assertIn("no user_story", logic.check_stories(logic.normalize_stories(
+            [story("S1", text="")])))
+
+
+class Locks(unittest.TestCase):
+
+    def test_locked_stories_keep_their_approved_text(self):
+        approved = story("S1", text="As an approved story")
+        sent = logic.normalize_stories([story("S1", text="As a changed story"), story("S2")])
+        merged = logic.apply_locks(sent, [approved])
+        self.assertEqual(merged[0]["user_story"], "As an approved story")
+        self.assertEqual([(s["id"], s["locked"]) for s in merged], [("S1", True), ("S2", False)])
+
+    def test_a_locked_story_left_out_is_added_back_in_id_order(self):
+        merged = logic.apply_locks(logic.normalize_stories([story("S3"), story("S2")]),
+                                   [story("S1")])
+        self.assertEqual([s["id"] for s in merged], ["S1", "S2", "S3"])
+        self.assertTrue(merged[0]["locked"])
+
+
+class StoriesOutcome(unittest.TestCase):
+
+    def outcome(self, decisions, items=None, story_round=1, confirmed=True, comment=""):
+        items = items or stories("S1", "S2", "S3")
+        return logic.stories_outcome(confirmed, {"decisions": decisions, "comment": comment},
+                                     items, story_round)
+
+    def test_a_plain_confirmation_approves_all(self):
+        for payload in (None, {}, {"decisions": []}, "yes"):
+            out = logic.stories_outcome(True, payload, stories("S1", "S2"), 1)
+            self.assertEqual(out["verdict"], logic.APPROVED, payload)
+            self.assertEqual([s["id"] for s in out["approved"]], ["S1", "S2"])
+            self.assertEqual([d["decision"] for d in out["decisions"]], ["approve", "approve"])
+
+    def test_not_confirmed_rejects_the_whole_set(self):
+        out = self.outcome([{"id": "S1", "decision": "approve"}], confirmed=False, comment="No")
+        self.assertEqual((out["verdict"], out["approved"], out["dropped"], out["comment"],
+                          out["decisions"]), (logic.REJECTED, [], ["S1", "S2", "S3"], "No", []))
+
+    def test_an_edit_replaces_the_user_story_and_keeps_the_proposal(self):
+        out = self.outcome([{"id": "S2", "decision": "edit", "edited": "  As an owner, I want X "}])
+        edited = out["approved"][1]
+        self.assertEqual((edited["id"], edited["user_story"]), ("S2", "As an owner, I want X"))
+        self.assertTrue(edited["proposed_user_story"].startswith("As a receptionist"))
+        self.assertEqual(out["decisions"][1]["decision"], "edit")
+
+    def test_an_empty_edit_is_an_approval(self):
+        out = self.outcome([{"id": "S2", "decision": "edit", "edited": " "}])
+        self.assertEqual(out["decisions"][1]["decision"], "approve")
+        self.assertNotIn("proposed_user_story", out["approved"][1])
+
+    def test_a_send_back_with_a_round_left_asks_for_a_revision(self):
+        out = self.outcome([{"id": "S1", "decision": "approve"},
+                            {"id": "S2", "decision": "send_back", "comment": "Say how many"},
+                            {"id": "S3", "decision": "drop", "comment": "Later"}])
+        self.assertEqual(out["verdict"], logic.CHANGES_REQUESTED)
+        self.assertEqual([s["id"] for s in out["approved"]], ["S1"])
+        self.assertEqual(out["sent_back"], [{"id": "S2", "comment": "Say how many"}])
+        self.assertEqual(out["dropped"], ["S3"])
+
+    def test_a_send_back_in_the_last_round_is_a_drop_and_keeps_the_comment(self):
+        out = self.outcome([{"id": "S2", "decision": "send_back", "comment": "Say how many"}],
+                           story_round=2)
+        self.assertEqual(out["verdict"], logic.APPROVED)
+        self.assertEqual((out["sent_back"], out["dropped"]), ([], ["S2"]))
+        self.assertEqual(out["decisions"][1], {"id": "S2", "decision": "drop",
+                                               "comment": "Say how many"})
+
+    def test_no_approved_story_is_a_rejection(self):
+        out = self.outcome([{"id": i, "decision": "drop"} for i in ("S1", "S2", "S3")])
+        self.assertEqual((out["verdict"], out["comment"]), (logic.REJECTED, "no story was approved"))
+        out = self.outcome([{"id": i, "decision": "send_back"} for i in ("S1", "S2", "S3")],
+                           story_round=2)
+        self.assertEqual(out["verdict"], logic.REJECTED)
+
+    def test_locked_stories_stay_approved_and_get_no_decision(self):
+        items = stories("S2", locked=("S1",))
+        out = self.outcome([{"id": "S1", "decision": "drop"}, {"id": "S2", "decision": "approve"}],
+                           items=items, story_round=2)
+        self.assertEqual([s["id"] for s in out["approved"]], ["S1", "S2"])
+        self.assertEqual([d["id"] for d in out["decisions"]], ["S2"])
+
+    def test_odd_decisions(self):
+        out = self.outcome([{"id": "s1", "decision": "REJECTED"}, {"id": "S2", "decision": "?"},
+                            "junk", {"decision": "drop"}])
+        self.assertEqual([d["decision"] for d in out["decisions"]], ["drop", "send_back", "approve"])
+
+    def test_an_unknown_decision_word_is_never_an_approval(self):
+        out = self.outcome([{"id": "S1", "decision": "send back", "comment": "Plainer"},
+                            {"id": "S2", "decision": "revise"}])
+        self.assertEqual(out["verdict"], logic.CHANGES_REQUESTED)
+        self.assertEqual(out["sent_back"], [
+            {"id": "S1", "comment": "unrecognised decision 'send back'; Plainer"},
+            {"id": "S2", "comment": "unrecognised decision 'revise'"}])
+        self.assertEqual([s["id"] for s in out["approved"]], ["S3"])
+        last = self.outcome([{"id": "S1", "decision": "revise"}], story_round=2)
+        self.assertEqual(last["dropped"], ["S1"], "in the last round it is a drop")
+
+    def test_unknown_round_counts_as_a_round_left(self):
+        out = self.outcome([{"id": "S1", "decision": "send_back"}], story_round=None)
+        self.assertEqual(out["verdict"], logic.CHANGES_REQUESTED)
+
+
+class Formatting(unittest.TestCase):
+
+    def test_format_stories_numbers_every_story_with_its_notes(self):
+        items = logic.normalize_stories([story("S1", technical_notes="GET /pets"), story("S2")])
+        text = logic.format_stories("Upcoming visits", items)
+        self.assertTrue(text.startswith("FEATURE: Upcoming visits\n\nS1: Upcoming visits\nUSER STORY:"))
+        self.assertIn("TECHNICAL NOTES: GET /pets", text)
+        self.assertIn("\n\nS2: Upcoming visits\n", text)
+        self.assertEqual(text.count("TECHNICAL NOTES"), 1)
+
+
+class DesignGate(unittest.TestCase):
+
+    def test_answers(self):
+        self.assertEqual(logic.design_outcome(True, {"comment": "ok"}, 1), (logic.APPROVED, "ok"))
+        self.assertEqual(logic.design_outcome(False, {"comment": "Use the store"}, 1),
+                         (logic.CHANGES_REQUESTED, "Use the store"))
+        self.assertEqual(logic.design_outcome(False, {"comment": ""}, 1), (logic.REJECTED, ""))
+
+    def test_a_send_back_in_the_last_round_is_a_rejection_with_the_comment(self):
+        self.assertEqual(logic.design_outcome(False, {"comment": "Again"}, 2),
+                         (logic.REJECTED, "Again"))
+        self.assertEqual(logic.design_outcome(True, {}, 2), (logic.APPROVED, ""))
+
+    def test_a_paused_turn_changes_nothing(self):
+        self.assertEqual(logic.design_turn_end({logic.DESIGN_ASKED: True}), (False, None))
+
+    def test_the_loop_goes_on_only_after_a_send_back(self):
+        ok = {logic.STORY_VERDICT: logic.APPROVED}
+        for verdict, end in ((logic.APPROVED, True), (logic.REJECTED, True),
+                             (logic.CHANGES_REQUESTED, False)):
+            self.assertEqual(logic.design_turn_end({**ok, logic.DESIGN_VERDICT: verdict}),
+                             (end, None), verdict)
+
+    def test_a_turn_with_no_submission_blocks_the_run(self):
+        self.assertEqual(logic.design_turn_end({logic.STORY_VERDICT: logic.APPROVED}),
+                         (True, logic.DESIGN_NOT_SUBMITTED))
+
+    def test_a_skipped_architect_is_not_blamed(self):
+        self.assertEqual(logic.design_turn_end({}), (True, None))
+        self.assertEqual(logic.design_turn_end({logic.STORY_VERDICT: logic.APPROVED,
+                                                "run_blocked": "no branch"}), (True, None))
+
+
+class TestSection(unittest.TestCase):
+
+    def test_no_test_run(self):
+        for result in (None, {}, "passed"):
+            self.assertIn("No tests were run", logic.format_test_section(result))
+
+    def test_counts_and_failures(self):
+        text = logic.format_test_section({
+            "status": "failed", "exit_code": 1, "output": "...",
+            "tests": {"total": 3, "passed": 1, "failed": 1, "skipped": 1,
+                      "failures": [{"test": "tests.t::test_bad", "message": "assert 1 == 2\ntrace"}]}})
+        self.assertTrue(text.startswith("## Test results\n"))
+        self.assertIn("- Result: failed (exit code 1)", text)
+        self.assertIn("- Tests: 3 total, 1 passed, 1 failed, 1 skipped", text)
+        self.assertIn("- `tests.t::test_bad`: assert 1 == 2\n", text)
+        self.assertNotIn("trace", text)
+
+    def test_a_repo_without_per_test_results(self):
+        text = logic.format_test_section({"status": "passed", "exit_code": 0, "output": "ok"})
+        self.assertIn("- Result: passed (exit code 0)", text)
+        self.assertIn("does not report individual tests", text)
+        text = logic.format_test_section({"status": "error", "message": "Tests timed out"})
+        self.assertIn("- Tests timed out", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

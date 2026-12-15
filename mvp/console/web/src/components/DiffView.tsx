@@ -64,7 +64,7 @@ export function DiffView({
     return <Empty sentence="No changes recorded." next="The diff appears after Coding shows its changes." />;
   }
   return (
-    <div>
+    <div className="diff-view">
       {extraNew.length > 0 ? (
         <div className="new-files">
           <h3>New files</h3>

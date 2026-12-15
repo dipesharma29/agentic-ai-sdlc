@@ -7,7 +7,7 @@ records:
 - each tool call, with its arguments, status and duration (run_tests also carries the
   per-test counts when the repo writes a JUnit report);
 - each model call's token counts and reply text;
-- each human decision at either gate;
+- each human decision at a gate (story, architecture or pr);
 - every error.
 
 It only observes: every callback returns None, so it can never change what an agent does.
@@ -28,13 +28,29 @@ from google.genai import types
 
 from .audit_log import TRAIL_FORMAT, AuditLog, reply_text
 
-GATE_TOOLS = ("submit_story", "commit_and_open_pr")
+# Gate tool -> gate. submit_story is the single-story gate of older runs.
+GATE_TOOLS = {"submit_stories": "story", "submit_story": "story",
+              "submit_architecture": "architecture", "commit_and_open_pr": "pr"}
 
 
 def _text(content: types.Content | None) -> str:
     if not content or not content.parts:
         return ""
     return " ".join(p.text for p in content.parts if p.text)
+
+
+def decision_fields(gate: str, tool_args: dict, result) -> dict:
+    """The gate-specific fields of a human_decision record: the per-story decisions at the
+    story gate, design_impact and files at the architecture review."""
+    fields = {"gate": gate}
+    result = result if isinstance(result, dict) else {}
+    if gate == "story" and "decisions" in result:
+        fields["stories"] = [{"id": d.get("id"), "decision": d.get("decision"),
+                              "comment": d.get("comment", "")} for d in result["decisions"]]
+    elif gate == "architecture":
+        fields["design_impact"] = bool((tool_args or {}).get("design_impact"))
+        fields["files"] = list(result.get("files") or [])
+    return fields
 
 
 def _ms(started: float | None) -> int | None:
@@ -125,7 +141,7 @@ class AuditPlugin(BasePlugin):
         confirmation = tool_context.tool_confirmation
         if tool.name in GATE_TOOLS and confirmation is not None:
             self.log.write(session, "human_decision", agent=tool_context.agent_name,
-                           gate="story" if tool.name == "submit_story" else "pr",
+                           **decision_fields(GATE_TOOLS[tool.name], tool_args, result),
                            confirmed=confirmation.confirmed, payload=confirmation.payload)
 
     async def on_tool_error_callback(self, *, tool: BaseTool, tool_args: dict,

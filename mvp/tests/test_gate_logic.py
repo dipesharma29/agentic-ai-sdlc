@@ -22,31 +22,6 @@ _spec.loader.exec_module(logic)
 STORY = "USER STORY: As a clerk, I want X, so that Y."
 
 
-class StoryOutcome(unittest.TestCase):
-    """Every way a human can answer the story gate maps to exactly one verdict."""
-
-    def test_approve_as_is(self):
-        self.assertEqual(logic.story_outcome(True, {}, STORY), (logic.APPROVED, STORY, ""))
-
-    def test_approve_with_an_edited_story_uses_the_edit(self):
-        verdict, story, _ = logic.story_outcome(True, {"edited_story": "Better story"}, STORY)
-        self.assertEqual((verdict, story), (logic.APPROVED, "Better story"))
-
-    def test_a_blank_edit_keeps_the_original(self):
-        self.assertEqual(logic.story_outcome(True, {"edited_story": "  "}, STORY)[1], STORY)
-
-    def test_reject_with_a_comment_asks_for_a_revision(self):
-        verdict, story, comment = logic.story_outcome(False, {"comment": "Add paging"}, STORY)
-        self.assertEqual((verdict, story, comment), (logic.CHANGES_REQUESTED, STORY, "Add paging"))
-
-    def test_reject_without_a_comment_stops_the_run(self):
-        self.assertEqual(logic.story_outcome(False, {"comment": ""}, STORY)[0], logic.REJECTED)
-
-    def test_a_missing_or_odd_payload_is_not_an_approval(self):
-        for payload in (None, "yes", ["approved"], {"comment": None}):
-            self.assertEqual(logic.story_outcome(False, payload, STORY)[0], logic.REJECTED, payload)
-
-
 class PrOutcome(unittest.TestCase):
     """The PR gate: approve, send back to Coding with a reason, or stop."""
 
@@ -101,31 +76,17 @@ class PrOutcome(unittest.TestCase):
 
 
 class StoryRounds(unittest.TestCase):
-    """The story gate: a send-back in the last story round has no revision left."""
+    """Story rounds count gate openings; a send-back in the last one becomes a drop."""
 
     def test_story_rounds_belong_to_one_run(self):
         self.assertEqual(logic.MAX_STORY_ROUNDS, 2)
-        self.assertIn(logic.STORY_ROUND, logic.RUN_KEYS)
-        self.assertIn(logic.STORY_ASKED, logic.RUN_KEYS)
+        for key in (logic.STORY_ROUND, logic.STORY_ASKED, logic.APPROVED_STORIES,
+                    logic.STORY_IDS_LOCKED, logic.JARGON_REFUSALS, logic.LAST_TESTS):
+            self.assertIn(key, logic.RUN_KEYS)
 
-    def test_a_new_turn_is_a_new_round_and_a_resumed_turn_is_not(self):
-        self.assertEqual(logic.next_story_round(None, resuming=False), 1)
-        self.assertEqual(logic.next_story_round(1, resuming=True), 1)
-        self.assertEqual(logic.next_story_round(1, resuming=False), 2)
-        # A resume with no round counted (state lost or older session) still counts one.
-        self.assertEqual(logic.next_story_round(None, resuming=True), 1)
-        for odd in ("1", True, 1.0):
-            self.assertEqual(logic.next_story_round(odd, resuming=False), 1, odd)
-
-    def test_a_send_back_in_the_last_story_round_stops_the_run_and_keeps_the_comment(self):
-        self.assertEqual(logic.story_send_back_outcome(logic.CHANGES_REQUESTED, "Add paging", 1),
-                         (logic.CHANGES_REQUESTED, "Add paging"))
-        self.assertEqual(logic.story_send_back_outcome(logic.CHANGES_REQUESTED, "Add paging", 2),
-                         (logic.REJECTED, "Add paging"))
-        self.assertEqual(logic.story_send_back_outcome(logic.CHANGES_REQUESTED, "Add paging", None),
-                         (logic.CHANGES_REQUESTED, "Add paging"))
-        for verdict in (logic.APPROVED, logic.REJECTED):
-            self.assertEqual(logic.story_send_back_outcome(verdict, "", 2), (verdict, ""))
+    def test_constants(self):
+        self.assertEqual((logic.MAX_STORIES, logic.MAX_JARGON_REFUSALS, logic.MAX_DESIGN_ROUNDS),
+                         (5, 2, 2))
 
 
 class BlockedReason(unittest.TestCase):
@@ -150,8 +111,26 @@ class BlockedReason(unittest.TestCase):
         self.assertIsNone(logic.blocked_reason({}, needs_story=False))
 
     def test_every_gate_verdict_is_cleared_at_the_start_of_a_run(self):
-        for key in (logic.STORY_VERDICT, logic.REVIEW_VERDICT, "approved_story", "run_blocked"):
+        for key in (logic.STORY_VERDICT, logic.REVIEW_VERDICT, "approved_story", "run_blocked",
+                    logic.DESIGN_VERDICT, logic.DESIGN_FEEDBACK, logic.DESIGN_ROUND,
+                    logic.DESIGN_ASKED, logic.APPROVED_DESIGN):
             self.assertIn(key, logic.RUN_KEYS)
+
+    def test_code_needs_the_design_approved_too(self):
+        story_only = {logic.STORY_VERDICT: logic.APPROVED}
+        self.assertIsNone(logic.blocked_reason(story_only, True))
+        self.assertIn("design was not approved (no decision)",
+                      logic.blocked_reason(story_only, True, needs_design=True))
+        for verdict in (logic.CHANGES_REQUESTED, logic.REJECTED):
+            state = {**story_only, logic.DESIGN_VERDICT: verdict}
+            self.assertIn(verdict, logic.blocked_reason(state, True, needs_design=True))
+        both = {**story_only, logic.DESIGN_VERDICT: logic.APPROVED}
+        self.assertIsNone(logic.blocked_reason(both, True, needs_design=True))
+
+    def test_the_story_is_checked_before_the_design(self):
+        state = {logic.DESIGN_VERDICT: logic.APPROVED}
+        self.assertIn("stories were not approved",
+                      logic.blocked_reason(state, True, needs_design=True))
 
 
 class Formatting(unittest.TestCase):

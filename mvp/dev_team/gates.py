@@ -1,18 +1,21 @@
-"""The dev team's run guards and its first human gate, the user story.
+"""The dev team's run guards and its first two human gates: the stories and the design.
 
 Everything here is enforced in code, not asked for in a prompt:
 - a new run starts with no verdicts left over from an earlier run in the same session;
 - after the Orchestrator, the work is on an agent/ branch, or the run stops;
-- Code Analysis proposes a user story with submit_story, and a human approves it,
-  edits it, sends it back with a comment, or rejects it; a send-back in the last story
-  round has no round left, so it stops the run;
-- no agent after the gate runs unless the story was approved;
-- an approved story is written to the target repo as docs/stories/<session_id>.md, so
-  the pull request carries it;
+- Code Analysis proposes 1 to 5 small stories with submit_stories, in plain language
+  (checked by code); a human approves, edits, sends back or drops each one, or rejects
+  the whole set; approved stories are locked for later rounds;
+- the Architecture agent submits its design with submit_architecture, with the document
+  diff collected by code; a human approves it, sends it back, or rejects it;
+- rounds are counted per gate opening; a send-back in the last round has no round left;
+- no code is changed unless both the stories and the design were approved;
+- the approved stories are written to the target repo as docs/stories/<session_id>.md, so
+  the pull request carries them;
 - a human who rejects the pull request with a reason sends the work back to Coding for
   another round; with no reason, or with no build round left, the run stops;
-- every human decision, at either gate, is saved to the feedback store, and past
-  decisions for the same repository are given to the next run as lessons.
+- every human decision is saved to the feedback store, and past decisions for the same
+  repository are given to the next run as lessons.
 
 The decisions themselves live in gate_logic.py (standard library only, tested in CI).
 """
@@ -23,9 +26,10 @@ import os
 from datetime import UTC, datetime
 
 from google.adk.agents.callback_context import CallbackContext
-from google.adk.tools import ToolContext
+from google.adk.tools import FunctionTool, ToolContext
 from google.adk.tools.base_tool import BaseTool
 from google.genai import types
+from pydantic import BaseModel, Field
 
 from feedback.store import Decision, SqliteFeedbackStore
 
@@ -109,20 +113,28 @@ def _skip(agent: str, reason: str) -> types.Content:
 
 
 def require_story_approved(callback_context: CallbackContext) -> types.Content | None:
-    """before_agent_callback for every agent after the story gate. Returning content skips
-    the agent: no code is changed unless a human approved the story."""
+    """before_agent_callback for the Architecture agent. Returning content skips the agent:
+    no design work unless a human approved the stories."""
     reason = logic.blocked_reason(callback_context.state.to_dict(), needs_story=True)
+    return _skip(callback_context.agent_name, reason) if reason else None
+
+
+def require_approved(callback_context: CallbackContext) -> types.Content | None:
+    """before_agent_callback for Testing and Code Review (and, through start_build_round,
+    Coding): no code is changed unless a human approved both the stories and the design."""
+    reason = logic.blocked_reason(callback_context.state.to_dict(), needs_story=True,
+                                  needs_design=True)
     return _skip(callback_context.agent_name, reason) if reason else None
 
 
 def start_build_round(callback_context: CallbackContext) -> types.Content | None:
     """before_agent_callback for the Coding agent, the first of each build round.
 
-    Applies require_story_approved, counts the round (state build_round, which the PR gate
+    Applies require_approved, counts the round (state build_round, which the PR gate
     reads to know whether a send-back can still get a round), then lifts the hold a PR
     send-back put on approval: from here on, the new round's review may approve again.
     """
-    skipped = require_story_approved(callback_context)
+    skipped = require_approved(callback_context)
     if skipped is None:
         state = callback_context.state
         done = state.get(logic.BUILD_ROUND)
@@ -138,91 +150,177 @@ def require_not_blocked(callback_context: CallbackContext) -> types.Content | No
     return _skip(callback_context.agent_name, reason) if reason else None
 
 
-def start_story_round(callback_context: CallbackContext) -> types.Content | None:
-    """before_agent_callback for Code Analysis, the only agent of each story round.
-
-    Applies require_not_blocked, then counts the round (state story_round, which the story
-    gate reads to know whether a send-back can still be revised). Unlike Coding, Code
-    Analysis is the agent that pauses, so ADK starts it again to resume the paused turn
-    with the human's answer; that start is not a new round (state story_asked says so).
-    """
-    skipped = require_not_blocked(callback_context)
-    if skipped is None:
-        state = callback_context.state
-        resuming = bool(state.get(logic.STORY_ASKED))
-        state[logic.STORY_ROUND] = logic.next_story_round(state.get(logic.STORY_ROUND), resuming)
-        if resuming:
-            state[logic.STORY_ASKED] = None
-    return skipped
+def remember_tests(tool: BaseTool, args: dict, tool_context: ToolContext,
+                   tool_response: dict) -> None:
+    """after_tool_callback: keep the last run_tests result of the run (state last_tests),
+    for the PR body's test section. Never changes the result."""
+    if tool.name == "run_tests" and isinstance(tool_response, dict):
+        tool_context.state[logic.LAST_TESTS] = tool_response
 
 
-# ---------- gate 1: the user story ----------
+# ---------- gate 1: the stories ----------
 
-def submit_story(user_story: str, acceptance_criteria: list[str], out_of_scope: str,
-                 tool_context: ToolContext) -> dict:
-    """Submit the user story for human approval. Call it once, after your analysis. The run
-    pauses until a person approves it, edits it, sends it back with a comment, or rejects it.
+class Story(BaseModel):
+    """One small, independent user story, in plain business language."""
+
+    id: str = Field(default="", description='"S1", "S2", ... Filled in if left empty.')
+    title: str = Field(description="A few plain words.")
+    user_story: str = Field(description='"As a <role>, I want <capability>, so that <benefit>".')
+    acceptance_criteria: list[str] = Field(
+        description="Testable criteria in plain language, one per item.")
+    out_of_scope: str = Field(default="", description="What this story does not cover.")
+    technical_notes: str = Field(
+        default="", description="For developers only: files, endpoints, status codes.")
+
+
+def _inline_refs(schema, defs=None):
+    """A JSON schema with every "$ref" to "$defs" written in place, so the model sees each
+    story's properties directly in the array's items."""
+    if isinstance(schema, dict):
+        defs = schema.get("$defs", defs) or {}
+        if "$ref" in schema:
+            target = defs.get(schema["$ref"].rsplit("/", 1)[-1], {})
+            return _inline_refs({**target, **{k: v for k, v in schema.items() if k != "$ref"}},
+                                defs)
+        return {k: _inline_refs(v, defs) for k, v in schema.items() if k != "$defs"}
+    if isinstance(schema, list):
+        return [_inline_refs(v, defs) for v in schema]
+    return schema
+
+
+class InlineSchemaTool(FunctionTool):
+    """A FunctionTool whose declaration has no "$ref": nested models are written in place."""
+
+    def _get_declaration(self):
+        declaration = super()._get_declaration()
+        if declaration is not None and declaration.parameters_json_schema:
+            declaration.parameters_json_schema = _inline_refs(declaration.parameters_json_schema)
+        return declaration
+
+
+def _story_label(story: dict) -> str:
+    return f"{story['id']}: {story['title'] or 'untitled'}\n" + logic.format_story(
+        story["user_story"], story["acceptance_criteria"], story["out_of_scope"])
+
+
+def submit_stories(feature_summary: str, stories: list[Story], tool_context: ToolContext) -> dict:
+    """Submit the user stories for human review. Call it once, after your analysis. The run
+    pauses until a person decides on each story: approve, edit, send back with a comment,
+    or drop; or rejects the whole set.
 
     Args:
-        user_story: one sentence, "As a <role>, I want <capability>, so that <benefit>".
-        acceptance_criteria: testable criteria, one per item, in Given/When/Then form.
-        out_of_scope: what this change must not touch.
+        feature_summary: one or two plain sentences on what the stories add up to.
+        stories: 1 to 5 small, independent stories, in plain business language. Files,
+            endpoints and status codes go only in technical_notes.
     """
-    story = logic.format_story(user_story, acceptance_criteria, out_of_scope)
-    confirmation = tool_context.tool_confirmation
-    if confirmation is None and tool_context.state.get(logic.STORY_VERDICT) == logic.REJECTED:
-        # A rejected story stopped the run; a new proposal must not reopen the gate.
-        return {"status": "error", "message": "The story was rejected and the run has stopped. "
-                                              "Do not submit another story; end your turn."}
-    if confirmation is None:
-        tool_context.request_confirmation(
-            hint=("Approve this user story before any code is changed. To change it, approve "
-                  "with an edited_story. To have it revised, reject with a comment. To stop "
-                  "the run, reject with no comment.\n\n" + story),
-            payload={"comment": "", "edited_story": ""})
-        tool_context.state[logic.STORY_ASKED] = True
-        return {"status": "pending", "message": "Waiting for a human to review the story."}
-
-    asked, final_story, comment = logic.story_outcome(
-        confirmation.confirmed, confirmation.payload, story)
-    # In the last story round there is no round left to revise the story in: the send-back
-    # is a rejection, so the run stops instead of skipping every later agent and "finishing".
-    verdict, comment = logic.story_send_back_outcome(asked, comment,
-                                                     tool_context.state.get(logic.STORY_ROUND))
-    recorded = _record("story", verdict, comment, final_story, tool_context.invocation_id)
     state = tool_context.state
+    confirmation = tool_context.tool_confirmation
+    verdict = state.get(logic.STORY_VERDICT)
+    if confirmation is None and verdict in (logic.REJECTED, logic.APPROVED):
+        # A decided gate must never reopen in the same run.
+        return {"status": "error", "message": f"The stories were already {verdict}. Do not "
+                                              "submit stories again; end your turn."}
+    locked = [s for s in state.get(logic.APPROVED_STORIES) or []
+              if s.get("id") in (state.get(logic.STORY_IDS_LOCKED) or [])]
+    # A story the human dropped never comes back in this run, whatever the agent sends.
+    kept, ignored = logic.without_dropped(logic.normalize_stories(stories),
+                                          state.get(logic.STORY_IDS_DROPPED))
+    items = logic.apply_locks(kept, locked)
+    problem = logic.check_stories(items)
+    if problem:
+        return {"status": "error", "message": problem + " Then call submit_stories again."}
+    findings = logic.stories_jargon(items)
+    if confirmation is None:
+        refusals = state.get(logic.JARGON_REFUSALS) or 0
+        if findings and refusals < logic.MAX_JARGON_REFUSALS:
+            state[logic.JARGON_REFUSALS] = refusals + 1
+            return {"status": "error", "plain_language_problems": findings,
+                    "message": "A product owner must be able to read these stories. Rewrite "
+                               "the title, user story, acceptance criteria and out of scope "
+                               "without these technical terms; put technical detail in "
+                               "technical_notes. Then call submit_stories again."}
+        state[logic.JARGON_REFUSALS] = 0
+        story_round = (state.get(logic.STORY_ROUND) or 0) + 1
+        tool_context.request_confirmation(
+            hint=("Decide on each story before any code is changed: approve, edit, send back "
+                  "with a comment, or drop it. Rejecting the whole set stops the run.\n\n"
+                  + logic.format_stories(feature_summary, items)),
+            payload={"feature_summary": feature_summary, "stories": items,
+                     "plain_language_warnings": findings, "comment": "", "decisions": []})
+        state[logic.STORY_ROUND] = story_round
+        state[logic.STORY_ASKED] = True
+        # The stories exactly as the human sees them (with "locked"): the console reads them.
+        result = {"status": "pending", "message": "Waiting for a human to review the stories.",
+                  "story_round": story_round, "feature_summary": feature_summary,
+                  "stories": items, "plain_language_warnings": findings}
+        if ignored:
+            result["dropped_ignored"] = ignored
+        return result
+
+    state[logic.STORY_ASKED] = None
+    out = logic.stories_outcome(confirmation.confirmed, confirmation.payload, items,
+                                state.get(logic.STORY_ROUND))
+    verdict = out["verdict"]
+    by_id = {s["id"]: s for s in items}
+    recorded = _record_stories(confirmation.confirmed, out, by_id, feature_summary,
+                               tool_context.invocation_id)
     state[logic.STORY_VERDICT] = verdict
-    state["story_feedback"] = comment or None
-    story_file = None
-    if verdict == logic.APPROVED:
-        state["approved_story"] = final_story
-        edited = final_story if final_story != story else ""
-        story_file = _write_story_file(
-            logic.format_story_file({"user_story": user_story,
-                                     "acceptance_criteria": acceptance_criteria,
-                                     "out_of_scope": out_of_scope},
+    state[logic.APPROVED_STORIES] = out["approved"]
+    state[logic.STORY_IDS_LOCKED] = [s["id"] for s in out["approved"]]
+    state[logic.STORY_IDS_DROPPED] = sorted(
+        {*(state.get(logic.STORY_IDS_DROPPED) or []), *out["dropped"]})
+    result = {"status": verdict, "comment": out["comment"],
+              "approved": [s["id"] for s in out["approved"]], "sent_back": out["sent_back"],
+              "dropped": out["dropped"], "decisions": out["decisions"],
+              "feedback_recorded": recorded}
+    if verdict == logic.CHANGES_REQUESTED:
+        asks = "; ".join(f"{b['id']}: {b['comment'] or 'no comment'}" for b in out["sent_back"])
+        state["story_feedback"] = asks
+        result["message"] = (
+            f"Sent back. Revise only these stories, keeping their ids: {asks}. "
+            + (f"Approved and locked (send unchanged or leave out): {', '.join(result['approved'])}. "
+               if result["approved"] else "")
+            + (f"Dropped (do not send again): {', '.join(out['dropped'])}. "
+               if out["dropped"] else "")
+            + "Then call submit_stories again.")
+    elif verdict == logic.APPROVED:
+        state["story_feedback"] = out["comment"] or None
+        state["approved_story"] = logic.format_stories(feature_summary, out["approved"])
+        result["story"] = state["approved_story"]
+        result["message"] = ("Approved. These stories are now the requirement of record: "
+                             + ", ".join(result["approved"]) + ".")
+        result["story_file"] = _write_story_file(
+            logic.format_story_file(feature_summary, out["approved"],
                                     session_id=tool_context.session.id,
                                     run_id=tool_context.invocation_id,
-                                    approved_at=datetime.now(UTC), edited_story=edited),
+                                    approved_at=datetime.now(UTC)),
             tool_context.session.id)
-    messages = {
-        logic.APPROVED: "Approved. This story is now the requirement of record.",
-        logic.CHANGES_REQUESTED: "Sent back. Revise the analysis and the story to address "
-                                 "the comment, then call submit_story again.",
-        logic.REJECTED: "Rejected. Stop: no code will be changed in this run.",
-    }
-    if verdict != asked:
-        messages[logic.REJECTED] = (
-            "A human sent this story back, but this was the last story round "
-            f"({logic.MAX_STORY_ROUNDS} of {logic.MAX_STORY_ROUNDS}), so no revision round is "
-            "left and the run stops: no code will be changed in this run. Do not call "
-            "submit_story again. Reply with one line saying the story was not approved and "
-            "the run stops, and end your turn.")
-    result = {"status": verdict, "message": messages[verdict], "comment": comment,
-              "story": final_story, "feedback_recorded": recorded}
-    if story_file is not None:
-        result["story_file"] = story_file
+    else:
+        state["story_feedback"] = out["comment"] or None
+        result["message"] = ("Rejected: " + (out["comment"] or "the human rejected the stories")
+                             + ". Stop: no code will be changed in this run. Do not call "
+                             "submit_stories again. Reply with one line saying the stories "
+                             "were not approved and the run stops, and end your turn.")
     return result
+
+
+_STORE_DECISION = {"approve": logic.APPROVED, "edit": logic.APPROVED,
+                   "send_back": logic.CHANGES_REQUESTED, "drop": logic.REJECTED}
+
+
+def _record_stories(confirmed: bool, out: dict, by_id: dict, feature_summary: str,
+                    run_id: str) -> bool:
+    """One feedback row per story decision; a whole-set rejection is one row with no story
+    id. Locked stories were recorded when first approved. True only if every row was saved."""
+    if not confirmed:
+        text = logic.format_stories(feature_summary, list(by_id.values()))
+        return _record("story", logic.REJECTED, out["comment"], text, run_id)
+    saved = True
+    for d in out["decisions"]:
+        story = next((s for s in out["approved"] if s["id"] == d["id"]), by_id[d["id"]])
+        saved &= _record("story", _STORE_DECISION[d["decision"]], d["comment"] or out["comment"],
+                         _story_label(story), run_id)
+    return saved
 
 
 def _write_story_file(text: str, session_id: str) -> dict:
@@ -258,7 +356,110 @@ def end_story_loop(callback_context: CallbackContext) -> None:
         callback_context.state["story_loop_done"] = True
 
 
-# ---------- gate 2: record the pull-request decision ----------
+# ---------- gate 2: the design ----------
+
+def start_design_round(callback_context: CallbackContext) -> types.Content | None:
+    """before_agent_callback for the Architecture agent: applies require_story_approved.
+
+    A new turn after a send-back clears the old verdict (the comment stays in
+    design_feedback), so a turn that ends without submitting is caught by
+    end_design_loop. A turn resumed with the human's answer (design_asked) is left alone.
+    """
+    skipped = require_story_approved(callback_context)
+    state = callback_context.state
+    if skipped is None and not state.get(logic.DESIGN_ASKED) and \
+            state.get(logic.DESIGN_VERDICT) == logic.CHANGES_REQUESTED:
+        state[logic.DESIGN_VERDICT] = None
+    return skipped
+
+
+def submit_architecture(design_impact: bool, summary: str, tool_context: ToolContext) -> dict:
+    """Submit your design for human review, once your documents are written (or you chose
+    to write none). Always call it, even with no design impact. The run pauses until a
+    person approves it, sends it back with a comment, or rejects it.
+
+    Args:
+        design_impact: true if the change affects the architecture and you wrote documents.
+        summary: what changes in the design and why, or why there is no design impact, in
+            a few plain sentences.
+    """
+    state = tool_context.state
+    confirmation = tool_context.tool_confirmation
+    verdict = state.get(logic.DESIGN_VERDICT)
+    if confirmation is None and verdict in (logic.REJECTED, logic.APPROVED):
+        return {"status": "error", "message": f"The design was already {verdict}. Do not "
+                                              "submit it again; end your turn."}
+    docs = _docs_changes()
+    if confirmation is None:
+        design_round = (state.get(logic.DESIGN_ROUND) or 0) + 1
+        tool_context.request_confirmation(
+            hint=("Review the design before any code is written: approve it, send it back "
+                  "with a comment, or reject it with no comment to stop the run.\n\n"
+                  + str(summary or "").strip()),
+            payload={"design_impact": bool(design_impact), "summary": summary,
+                     "files": docs["files"], "docs_diff": docs["docs_diff"], "comment": ""})
+        state[logic.DESIGN_ROUND] = design_round
+        state[logic.DESIGN_ASKED] = True
+        result = {"status": "pending", "message": "Waiting for a human to review the design.",
+                  "design_round": design_round, "files": docs["files"],
+                  "docs_diff": docs["docs_diff"]}
+        if docs.get("note"):
+            result["note"] = docs["note"]
+        return result
+
+    state[logic.DESIGN_ASKED] = None
+    asked, comment = logic.pr_outcome(confirmation.confirmed, confirmation.payload)
+    verdict, comment = logic.design_outcome(confirmation.confirmed, confirmation.payload,
+                                            state.get(logic.DESIGN_ROUND))
+    recorded = _record("architecture", verdict, comment, str(state.get("approved_story") or ""),
+                       tool_context.invocation_id)
+    state[logic.DESIGN_VERDICT] = verdict
+    state[logic.DESIGN_FEEDBACK] = comment or None
+    messages = {
+        logic.APPROVED: "Approved. This design is now the design of record.",
+        logic.CHANGES_REQUESTED: "Sent back. Revise the design and the documents to address "
+                                 "the comment, then call submit_architecture again.",
+        logic.REJECTED: "Rejected. Stop: no code will be changed in this run. Do not call "
+                        "submit_architecture again; end your turn.",
+    }
+    if verdict != asked:
+        messages[logic.REJECTED] = (
+            "A human sent this design back, but this was the last design round "
+            f"({logic.MAX_DESIGN_ROUNDS} of {logic.MAX_DESIGN_ROUNDS}), so no revision round "
+            "is left and the run stops: no code will be changed in this run. Do not call "
+            "submit_architecture again. Reply with one line saying the design was not "
+            "approved, and end your turn.")
+    if verdict == logic.APPROVED:
+        state[logic.APPROVED_DESIGN] = summary
+    return {"status": verdict, "message": messages[verdict], "comment": comment,
+            "design_impact": bool(design_impact), "files": docs["files"],
+            "feedback_recorded": recorded}
+
+
+def _docs_changes() -> dict:
+    """tools.docs_changes, never raising: a gate must open even if git fails."""
+    try:
+        return tools.docs_changes()
+    except Exception as e:  # noqa: BLE001 - any failure; the human still reviews the summary
+        log.exception("Could not collect the document changes")
+        return {"files": [], "docs_diff": "", "note": f"Could not collect the document "
+                                                      f"changes: {type(e).__name__}"}
+
+
+def end_design_loop(callback_context: CallbackContext) -> None:
+    """after_agent_callback for the Architecture agent: end the design loop unless the
+    human sent the design back, and block the run if the turn never submitted a design
+    (gate_logic.design_turn_end)."""
+    state = callback_context.state
+    end, blocked = logic.design_turn_end(state.to_dict())
+    if blocked:
+        state["run_blocked"] = blocked
+    if end:
+        callback_context.actions.escalate = True
+        state["design_loop_done"] = True
+
+
+# ---------- gate 3: record the pull-request decision ----------
 
 def record_pr_decision(tool: BaseTool, args: dict, tool_context: ToolContext,
                        tool_response: dict) -> None:

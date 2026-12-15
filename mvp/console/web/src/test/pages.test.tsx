@@ -30,7 +30,7 @@ describe("pages render from fixtures", () => {
     const row = link.closest("tr")!;
     expect(row.className).toContain("human");
     expect(within(row).getByText("Needs you: story")).toBeTruthy();
-    expect(screen.getByLabelText("1 waiting for you")).toBeTruthy();
+    expect(screen.getByLabelText("2 waiting for you")).toBeTruthy();
     expect(screen.getByRole("link", { name: "PR #12" })).toBeTruthy();
     expect(await screen.findByText("up")).toBeTruthy();
   });
@@ -71,7 +71,7 @@ describe("pages render from fixtures", () => {
   it("Stories, Feedback and Usage render", async () => {
     installFetch();
     renderAt("/stories");
-    expect(await screen.findByText("1 earlier version")).toBeTruthy();
+    expect((await screen.findAllByText("1 earlier version")).length).toBe(2);
     cleanup();
     installFetch();
     renderAt("/feedback");

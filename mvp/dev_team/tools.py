@@ -37,6 +37,7 @@ MAX_LIST_FILES = 500
 MAX_DIFF_CHARS = 20000
 MAX_REPORT_BYTES = 5_000_000
 MAX_LISTED_TESTS = 200
+MAX_TEST_CASES = 300
 TEST_TIMEOUT_SECONDS = int(os.getenv("TEST_TIMEOUT_SECONDS", "300"))
 BRANCH_PREFIX = "agent/"
 # Never writable, whatever .agent.json says. A new file under .git/hooks/ would be run
@@ -403,7 +404,7 @@ def _read_junit(path: Path) -> dict:
         root = ElementTree.parse(path).getroot()
     except ElementTree.ParseError as e:
         return {"note": f"The test report is not valid XML: {e}"}
-    passed, failed, skipped = [], [], []
+    passed, failed, skipped, cases = [], [], [], []
     for case in root.iter("testcase"):
         name = "::".join(p for p in (case.get("classname"), case.get("name")) if p)
         problem = case.find("failure")
@@ -412,14 +413,19 @@ def _read_junit(path: Path) -> dict:
         if problem is not None:
             detail = (problem.get("message") or problem.text or "").strip()
             failed.append({"test": name, "message": detail[:300]})
+            outcome = "failed"
         elif case.find("skipped") is not None:
             skipped.append(name)
+            outcome = "skipped"
         else:
             passed.append(name)
+            outcome = "passed"
+        if len(cases) < MAX_TEST_CASES:
+            cases.append({"test": name, "outcome": outcome})
     return {"total": len(passed) + len(failed) + len(skipped), "passed": len(passed),
             "failed": len(failed), "skipped": len(skipped),
             "failures": failed[:MAX_LISTED_TESTS], "passed_tests": passed[:MAX_LISTED_TESTS],
-            "skipped_tests": skipped[:MAX_LISTED_TESTS]}
+            "skipped_tests": skipped[:MAX_LISTED_TESTS], "cases": cases}
 
 
 # ---------- git / PR ----------
@@ -459,6 +465,51 @@ def create_branch(name: str) -> dict:
     if note:
         result["note"] = note
     return result
+
+
+def docs_changes() -> dict:
+    """The document changes for the architecture review: the diff of every file under the
+    repo's doc_paths against where this branch left the base branch (origin/<base> when
+    known, else the local base), new untracked files in full. Code calls this, not an
+    agent. Never raises: a problem is a note.
+    """
+    result = {"files": [], "docs_diff": "", "truncated": False}
+    try:
+        patterns = _config().get("doc_paths", [])
+    except (FileNotFoundError, json.JSONDecodeError) as e:
+        return {**result, "note": f"Could not read .agent.json: {e}"}
+    if not patterns:
+        return {**result, "note": "This repo lists no doc_paths in .agent.json"}
+    base = os.getenv("BASE_BRANCH", "main")
+    ref = next((r for r in (f"origin/{base}", base)
+                if _git("rev-parse", "--verify", "--quiet", r).returncode == 0), None)
+    since = _git("merge-base", ref, "HEAD").stdout.strip() if ref else ""
+    if not since:
+        return {**result, "note": f"No base branch '{base}' to compare with"}
+
+    def docs(paths: list[str]) -> list[str]:
+        return [p for p in paths if p and any(_matches(p, pattern) for pattern in patterns)]
+
+    changed = docs(_git("diff", "--name-only", since).stdout.splitlines())
+    new = docs(_git("ls-files", "--others", "--exclude-standard").stdout.splitlines())
+    diff = _git("diff", since, "--", *changed).stdout if changed else ""
+    for rel in new:
+        if len(diff) > MAX_DIFF_CHARS:
+            break
+        try:
+            # Same containment as the write tools; never follow a link, even inside the repo.
+            target = _inside_repo(rel)
+            if (REPO / rel).is_symlink() or not target.is_file():
+                continue
+            with target.open(encoding="utf-8") as f:
+                lines = f.read(MAX_DIFF_CHARS + 1).splitlines()
+        except (OSError, UnicodeDecodeError):  # PermissionError is an OSError
+            continue
+        diff += (f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n"
+                 f"+++ b/{rel}\n@@ -0,0 +1,{len(lines)} @@\n"
+                 + "".join(f"+{line}\n" for line in lines))
+    return {"files": sorted({*changed, *new}), "docs_diff": diff[:MAX_DIFF_CHARS],
+            "truncated": len(diff) > MAX_DIFF_CHARS, "base": ref}
 
 
 def show_changes() -> dict:

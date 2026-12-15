@@ -14,19 +14,21 @@ For current status see [STATE.md](STATE.md); for working rules see [AGENTS.md](.
   SequentialAgent "dev_team"  (order fixed in code)
    1. orchestrator     plan + create_branch (agent/* guaranteed)   → state "plan"
    2. LoopAgent "define_story", at most 2 rounds
-        code_analysis  root causes, baseline tests, user story     → state "analysis"
-                       submit_story  [HUMAN GATE 1: the story]
-   3. architecture     impact yes/no; if yes, ADR + architecture doc → state "architecture"
-   4. LoopAgent "build_and_verify", at most 2 rounds
+        code_analysis  root causes, baseline tests, 1-5 stories    → state "analysis"
+                       submit_stories  [HUMAN GATE 1: the stories]
+   3. LoopAgent "define_design", at most 2 rounds
+        architecture   impact yes/no; if yes, ADR + architecture doc → state "architecture"
+                       submit_architecture  [HUMAN GATE 2: the design]
+   4. LoopAgent "build_and_verify", at most 3 rounds
         coding         implements                                   → state "implementation"
         testing        runs the suite, adds NEW tests only          → state "test_report"
         code_review    approves or sends back; if approved, (flash) → state "review"
-                       commit_and_open_pr  [HUMAN GATE 2: the PR]
+                       commit_and_open_pr  [HUMAN GATE 3: the PR]
                           │
                           ▼
               push + open PR ──► a human reviews and merges
 
-  every human decision at either gate ──► feedback store (SQLite) ──► lessons for the next run
+  every human decision at a gate ──► feedback store (SQLite) ──► lessons for the next run
   every agent, tool call, model call and decision ──► audit trail, mvp/runs/<session>.jsonl
 ```
 
@@ -51,8 +53,8 @@ set by the tools it is constructed with, not by its instructions:
 | Agent | read, search | `edit_file` | `create_file` | `run_tests` | `show_changes` | `create_branch` | gate tool |
 |---|---|---|---|---|---|---|---|
 | orchestrator | ✅ | — | — | — | — | ✅ | — |
-| code_analysis | ✅ | — | — | ✅ | — | — | `submit_story` |
-| architecture | ✅ | — | `write_doc`: Markdown under `doc_paths` only | — | — | — | — |
+| code_analysis | ✅ | — | — | ✅ | — | — | `submit_stories` |
+| architecture | ✅ | — | `write_doc`: Markdown under `doc_paths` only | — | — | — | `submit_architecture` |
 | coding | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
 | testing | ✅ | own new tests only (`edit_new_test`) | ✅ new files only | ✅ | — | — | — |
 | code_review | ✅ | — | — | ✅ | ✅ | — | `commit_and_open_pr` |
@@ -124,8 +126,10 @@ The model chooses *what* to do. It cannot widen *what is possible*. In
 
 In `mvp/dev_team/gates.py` and `review_tools.py`:
 
-8. **No code change without an approved story.** Architecture, Coding, Testing and Code
-   Review each have a `before_agent_callback` that skips the agent unless a human approved the story.
+8. **No code change without approved stories and an approved design.** Architecture
+   needs the stories approved; Coding, Testing and Code Review need both
+   (`blocked_reason(state, needs_story=True, needs_design=True)`). An Architecture turn
+   that ends without `submit_architecture` blocks the run.
 9. **No approval while tests fail.** `approve_changes` re-runs the suite and refuses.
 10. **No PR without approval.** A `before_tool_callback` on Code Review blocks
     `commit_and_open_pr` unless `approve_changes` succeeded in this run.
@@ -142,30 +146,47 @@ still works, and reading the code is not evidence that it does.
 
 ## 5. The human gates and the feedback store
 
-**Gate 1, the story.**
-- Code Analysis calls `submit_story(user_story, acceptance_criteria, out_of_scope)`. The
-  tool calls `tool_context.request_confirmation(hint, payload)` and the run pauses. The
-  hint carries the whole story.
-- The human answers in one of four ways:
+The contract for gates 1 and 2 is `mvp/REVIEW_GATES_SPEC.md`. In short:
 
-| Human answer | Verdict | What happens |
-|---|---|---|
-| approve | `approved` | the story becomes `approved_story`, the requirement of record for every later agent |
-| approve with `edited_story` | `approved` | the edited text becomes `approved_story` |
-| reject with a `comment` | `changes_requested` | Code Analysis revises and resubmits (at most 2 rounds) |
-| reject with no comment | `rejected` | the run stops; nothing is changed |
+**Gate 1, the stories.**
+- Code Analysis calls `submit_stories(feature_summary, stories)`: 1 to 5 small stories,
+  each with id, title, user story, acceptance criteria, out of scope and technical notes.
+- Code checks the count, and the plain language (`gate_logic.jargon`) of everything but
+  the technical notes. Twice per round it refuses technical wording; then it accepts the
+  stories and shows the findings to the human as warnings.
+- The human decides on each story: approve, edit, send back with a comment, or drop; or
+  rejects the whole set, which stops the run. No decision means approve.
+- Approved stories are locked: a later round puts them back as approved. Any send-back
+  with a round left asks Code Analysis to revise those ids; in the last round it is a drop.
+  No approved story stops the run.
+- Approved, the numbered stories become `approved_story` and are written to
+  `docs/stories/<session>.md`.
 
-**Gate 2, the pull request.**
+**Gate 2, the design.**
+- The Architecture agent always calls `submit_architecture(design_impact, summary)`. Code
+  adds the diff of the `doc_paths` files against the base branch (new files in full,
+  capped at 20,000 characters).
+- Approve; send back with a comment (the agent revises with `design_feedback`); or reject.
+  A send-back in the last round is a rejection.
+
+**Rounds count gate openings**, not agent turns: a send-back is often revised inside the
+same turn, and counting turns left it in round 1 for ever.
+
+**Gate 3, the pull request.**
 - `commit_and_open_pr` is wrapped in `FunctionTool(..., require_confirmation=True)`. ADK
   emits `adk_request_confirmation` and stops. Nothing leaves the machine until a human
   answers.
-- An `after_tool_callback` only records the answer; it never changes the result.
+- An `after_tool_callback` records the answer; a send-back with a reason starts another
+  build round.
+- The PR body ends with a `## Test results` section written by code from the last
+  `run_tests` result of the run, not by the model.
 
-Both gates are answered in the chat UI, or with `call_agent.py --approve | --reject`, which
+The gates are answered in the console, in the chat UI, or with `call_agent.py --approve | --reject`, which
 can add `--comment` and `--edit`.
 
 **The feedback store** (`mvp/feedback/`):
-- Every decision at either gate is saved: repo, stage, verdict, comment, story, run id,
+- Every decision at a gate is saved (stage `story`, one row per story; `architecture`;
+  `pr`): repo, stage, verdict, comment, story, run id,
   commit and models.
 - It is a local SQLite file (`mvp/data/feedback.db`, git-ignored) behind a `FeedbackStore`
   interface.
@@ -183,7 +204,7 @@ can add `--comment` and `--edit`.
 - `dev_team` exposes an ADK `App` with `ResumabilityConfig(is_resumable=True)`. Answering
   a gate resumes at the agent that paused, inside its loop, instead of restarting from the
   Orchestrator.
-- Each loop is ended by an `after_agent_callback` (`end_story_loop`,
+- Each loop is ended by an `after_agent_callback` (`end_story_loop`, `end_design_loop`,
   `end_loop_if_approved`), not by the tool. The agent's turn continues after the pause, and
   `LoopAgent` forgets an escalation made before a pause.
 
@@ -320,7 +341,7 @@ mvp/
   dev_team/agent.py         the agents, the order, both gates, the resumable App
   dev_team/prompts.py       the six instructions
   dev_team/tools.py         the guarded tools and every path/command limit. Stdlib only
-  dev_team/gates.py         run guards, the story gate, recording decisions (ADK side)
+  dev_team/gates.py         run guards, the story and design gates, recording decisions (ADK side)
   dev_team/gate_logic.py    the gate decisions themselves. Stdlib only, tested in CI
   dev_team/review_tools.py  approve / request changes, and "no PR without approval"
   dev_team/search_tools.py  semantic_search, the hybrid index as a tool

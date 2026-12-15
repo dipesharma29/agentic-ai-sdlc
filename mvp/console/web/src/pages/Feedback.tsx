@@ -7,11 +7,18 @@ import { shortId } from "../format";
 
 const COLS = 6;
 
+const GATES: GateKind[] = ["story", "architecture", "pr"];
+const GATE_NAME: Record<string, string> = { story: "Story review", architecture: "Architecture review", pr: "PR review" };
+
+function isGate(v: string | null): v is GateKind {
+  return v != null && (GATES as string[]).includes(v);
+}
+
 export default function FeedbackPage() {
   const id = useId();
   const [params, setParams] = useSearchParams();
   const raw = params.get("gate");
-  const gate: GateKind | undefined = raw === "story" || raw === "pr" ? raw : undefined;
+  const gate: GateKind | undefined = isGate(raw) ? raw : undefined;
   useEffect(() => {
     document.title = "Feedback - AI DLC";
   }, []);
@@ -19,7 +26,7 @@ export default function FeedbackPage() {
 
   const setGate = (v: string) => {
     const next = new URLSearchParams(params);
-    if (v === "story" || v === "pr") next.set("gate", v);
+    if (isGate(v)) next.set("gate", v);
     else next.delete("gate");
     setParams(next, { replace: true });
   };
@@ -34,8 +41,11 @@ export default function FeedbackPage() {
             Review
             <select id={`${id}-gate`} className="select" value={gate ?? "all"} onChange={(e) => setGate(e.target.value)}>
               <option value="all">All reviews</option>
-              <option value="story">Story review</option>
-              <option value="pr">PR review</option>
+              {GATES.map((g) => (
+                <option key={g} value={g}>
+                  {GATE_NAME[g]}
+                </option>
+              ))}
             </select>
           </label>
         }
@@ -49,11 +59,12 @@ export default function FeedbackPage() {
               <caption className="sr-only">Review decisions, newest first</caption>
               <colgroup>
                 <col style={{ width: 128 }} />
+                <col style={{ width: 176 }} />
                 <col style={{ width: 120 }} />
-                <col style={{ width: 120 }} />
+                {/* Comment is the fluid, widest column; Repo is optional and yields below 1440px */}
                 <col />
-                <col style={{ width: 240 }} />
-                <col className="col-opt" style={{ width: 200 }} />
+                <col style={{ width: 200 }} />
+                <col className="col-opt col-xl" style={{ width: 176 }} />
               </colgroup>
               <thead>
                 <tr>
@@ -62,7 +73,7 @@ export default function FeedbackPage() {
                   <th scope="col">Verdict</th>
                   <th scope="col">Comment</th>
                   <th scope="col">Run</th>
-                  <th scope="col" className="col-opt">
+                  <th scope="col" className="col-opt col-xl">
                     Repo
                   </th>
                 </tr>
@@ -86,15 +97,16 @@ export default function FeedbackPage() {
                       <td>
                         <Time value={d.created_at} />
                       </td>
-                      <td>{d.stage === "story" ? "Story review" : d.stage === "pr" ? "PR review" : d.stage}</td>
+                      <td>{GATE_NAME[d.stage] ?? d.stage}</td>
                       <td>
                         <FeedbackBadge decision={d.decision} />
                       </td>
                       <td className="wrap" title={d.comment ?? undefined}>
+                        {storyRef(d.story) ? <span className="mono fb-story">{storyRef(d.story)}</span> : null}
                         {d.comment ? <span style={{ whiteSpace: "pre-wrap" }}>{d.comment}</span> : <Dash />}
                       </td>
                       <RunCell sessionId={d.session_id ?? null} task={d.task ?? ""} runId={d.run_id} />
-                      <td className="col-opt mono" style={{ fontSize: "var(--text-sm)" }} title={d.repo ?? undefined}>
+                      <td className="col-opt col-xl mono" style={{ fontSize: "var(--text-sm)" }} title={d.repo ?? undefined}>
                         {d.repo ?? <Dash />}
                       </td>
                     </tr>
@@ -107,6 +119,11 @@ export default function FeedbackPage() {
       )}
     </>
   );
+}
+
+/** The story id a story-review row is about ("S2: title ..." -> "S2"), if any. */
+export function storyRef(story: string | null | undefined): string | null {
+  return /^(S\d+):/.exec(story ?? "")?.[1] ?? null;
 }
 
 /**

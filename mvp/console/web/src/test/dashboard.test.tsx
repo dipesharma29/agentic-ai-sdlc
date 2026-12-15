@@ -71,8 +71,9 @@ describe("graph layout", () => {
     expect(a.path).toEqual([
       "orchestrator",
       "code_analysis",
-      "code_analysis/submit_story",
+      "code_analysis/submit_stories",
       "architecture",
+      "architecture/submit_architecture",
       "coding",
       "testing",
       "code_review",
@@ -94,14 +95,20 @@ describe("graph layout", () => {
     const l = layoutGraph(FALLBACK_GRAPH);
     const story = l.frames.find((f) => f.id === "define_story")!;
     const build = l.frames.find((f) => f.id === "build_and_verify")!;
-    expect(story).toMatchObject({ first: "code_analysis", last: "code_analysis/submit_story", maxIterations: 2 });
+    expect(story).toMatchObject({ first: "code_analysis", last: "code_analysis/submit_stories", maxIterations: 2 });
+    const design = l.frames.find((f) => f.id === "define_design")!;
+    expect(design).toMatchObject({ first: "architecture", last: "architecture/submit_architecture", maxIterations: 2 });
     expect(build).toMatchObject({ first: "coding", last: "code_review/commit_and_open_pr", maxIterations: 3 });
     for (const n of [...l.agents, ...l.gates].filter((x) => x.loop === "build_and_verify")) {
       expect(n.y).toBeGreaterThan(build.y);
       expect(n.y + n.h).toBeLessThanOrEqual(build.y + build.h);
     }
     const back = l.edges.filter((e) => e.kind === "sendback").map((e) => `${e.source}->${e.target}`);
-    expect(back).toEqual(["code_analysis/submit_story->code_analysis", "code_review/commit_and_open_pr->coding"]);
+    expect(back).toEqual([
+      "code_analysis/submit_stories->code_analysis",
+      "architecture/submit_architecture->architecture",
+      "code_review/commit_and_open_pr->coding",
+    ]);
   });
 
   it("collapses the read tools every agent shares into one chip and keeps gates out of chips", () => {
@@ -112,7 +119,7 @@ describe("graph layout", () => {
     expect(coding.tools.map((t) => t.name)).toEqual(["edit_file", "create_file", "run_tests", "show_changes"]);
     const review = l.agents.find((a) => a.id === "code_review")!;
     expect(review.tools.map((t) => t.name)).not.toContain("commit_and_open_pr");
-    expect(l.gates.map((g) => g.label)).toEqual(["Story review (you)", "PR review (you)"]);
+    expect(l.gates.map((g) => g.label)).toEqual(["Story review (you)", "Architecture review (you)", "PR review (you)"]);
   });
 });
 
@@ -125,11 +132,11 @@ describe("graph state", () => {
     const flow = buildFlow(l, waiting, gs, () => {});
     expect(flow.states.orchestrator).toBe("done");
     expect(flow.states.code_analysis).toBe("waiting");
-    expect(flow.states["code_analysis/submit_story"]).toBe("waiting");
+    expect(flow.states["code_analysis/submit_stories"]).toBe("waiting");
     expect(flow.states.coding).toBe("pending");
     expect(flow.states["code_review/commit_and_open_pr"]).toBe("pending");
-    expect(flow.current).toBe("code_analysis/submit_story");
-    const into = flow.edges.find((e) => e.target === "code_analysis/submit_story")!;
+    expect(flow.current).toBe("code_analysis/submit_stories");
+    const into = flow.edges.find((e) => e.target === "code_analysis/submit_stories")!;
     expect(into.className).toContain("tg-edge-wait");
     expect(stateClass("waiting", true)).toBe("tg-waiting tg-is-active");
   });
@@ -322,7 +329,7 @@ describe("dashboard", () => {
   it("follows the newest run and renders stream, graph, gate card and tokens from fixtures", async () => {
     installFetch();
     renderAt("/");
-    expect(await screen.findByText("Story review needs you", undefined, { timeout: 4000 })).toBeTruthy();
+    expect(await screen.findByText(/^Story review needs you/, undefined, { timeout: 4000 })).toBeTruthy();
     // agent text is plain text: markup inside it is shown, never rendered
     expect(screen.getByText(/<b>Not bold<\/b>/)).toBeTruthy();
     expect(document.querySelector(".stream b")).toBeNull();
@@ -351,9 +358,11 @@ describe("dashboard", () => {
   it("opens an agent drawer with its tool calls", async () => {
     installFetch();
     renderAt("/");
-    await screen.findByText("Story review needs you", undefined, { timeout: 4000 });
-    fireEvent.click(await screen.findByRole("button", { name: "Code analysis, waiting for you. Open details" }));
+    await screen.findByText(/^Story review needs you/, undefined, { timeout: 4000 });
+    fireEvent.click(await screen.findByRole("button", { name: "Code analysis, paused for review. Open details" }));
     const drawer = await screen.findByRole("complementary", { name: "Code analysis" });
+    // the agent is paused, neutral: only the gate square says "Waiting for you"
+    expect(within(drawer).getByText("Paused for review").className).not.toContain("tg-word-waiting");
     expect(within(drawer).getByText("list_files")).toBeTruthy();
     expect(within(drawer).getByText("Last failed")).toBeTruthy();
   });

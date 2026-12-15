@@ -46,15 +46,25 @@ function result(total: number, passed: number, failed: number, ts: string): Test
 
 describe("gate panel read-only states", () => {
   it("disables every action with a reason when the gate cannot be answered", () => {
-    const submit = renderGate({ gate: { ...storyGate, call_id: null }, disabledReason: TRAIL_ONLY_MESSAGE });
+    const submit = renderGate({ gate: { ...prGate, call_id: null }, disabledReason: TRAIL_ONLY_MESSAGE });
     expect(screen.getByText(TRAIL_ONLY_MESSAGE)).toBeTruthy();
-    for (const name of ["Approve", "Edit and approve", "Send back", "Reject"]) {
+    for (const name of ["Approve and open PR", "Send back to Coding", "Reject"]) {
       expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
     }
     // the comment can still be written and is kept
     const comment = screen.getByLabelText("Comment") as HTMLTextAreaElement;
     expect(comment.disabled).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("disables the story decisions with a reason when the gate cannot be answered", () => {
+    const submit = renderGate({ gate: { ...storyGate, call_id: null }, disabledReason: TRAIL_ONLY_MESSAGE });
+    expect(screen.getByText(TRAIL_ONLY_MESSAGE)).toBeTruthy();
+    for (const name of ["Submit decisions", "Reject all"]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Submit decisions" }));
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -63,7 +73,7 @@ describe("gate panel read-only states", () => {
       throw new ApiError(502, "ADK unreachable: ADK unreachable at http://127.0.0.1:9: [Errno 111]");
     });
     renderGate({ submit });
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit decisions" }));
     expect(await screen.findByText(ADK_DOWN_MESSAGE)).toBeTruthy();
     expect(screen.queryByText(/Errno/)).toBeNull();
     expect(submitErrorText(new ApiError(500, "boom"))).toBe("Could not send the answer: boom");
@@ -77,22 +87,22 @@ describe("gate panel read-only states", () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText(TRAIL_ONLY_MESSAGE)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Submit decisions" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
 describe("gate panel interaction details", () => {
   it("clears the send-back error when another action is pressed", async () => {
-    const submit = renderGate();
-    fireEvent.click(screen.getByRole("button", { name: "Send back" }));
+    const submit = renderGate({ gate: prGate });
+    fireEvent.click(screen.getByRole("button", { name: "Send back to Coding" }));
     expect(screen.getByText(SEND_BACK_MESSAGE)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
     expect(screen.queryByText(SEND_BACK_MESSAGE)).toBeNull();
     await waitFor(() => expect(submit).toHaveBeenCalled());
   });
 
   it("warns that a reject drops the comment, focuses Cancel, and Escape cancels", () => {
-    renderGate();
+    renderGate({ gate: prGate });
     fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Too broad" } });
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     expect(screen.getByText(REJECT_CONFIRM_WITH_COMMENT)).toBeTruthy();

@@ -105,8 +105,8 @@ Then either the chat UI at http://localhost:8000, choosing `dev_team`, or the AP
 python call_agent.py "Add a Microchipping service at 1500 rupees to the Services page."
 ```
 
-The run pauses at the story gate. Approve it, send it back with a comment, or approve an
-edited story:
+The run pauses at the story gate. Approve every story, send them back with a comment
+(add `--story S2` to send back only one), or approve one story with edited text:
 
 ```powershell
 python call_agent.py --approve <session_id>
@@ -117,10 +117,14 @@ python call_agent.py --reject <session_id> --comment "Also show the member price
 ```
 
 ```powershell
-python call_agent.py --approve <session_id> --edit "As a clerk, I want ..."
+python call_agent.py --approve <session_id> --story S2 --edit "As a clerk, I want ..."
 ```
 
-It pauses again before the pull request; `--approve` or `--reject` answers that too.
+`--story` can be left out of `--edit` when only one story is open. `--reject` alone rejects
+every story and stops the run. To decide each story differently, use the console.
+
+It pauses again at the architecture review and before the pull request; `--approve`,
+`--reject --comment` (send back) and `--reject` (stop) answer those too.
 
 For a long or quoted comment or story, put it in a UTF-8 file and use `--comment-file` or
 `--edit-file`: Windows PowerShell 5.1 splits arguments that contain double quotes.

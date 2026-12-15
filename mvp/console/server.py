@@ -261,7 +261,7 @@ class Console:
                 raise HTTPException(409, "This gate was already answered")
             try:
                 part = runs.answer_part(gate, action, body.get("comment") or "",
-                                        body.get("edited_story") or "")
+                                        body.get("edited_story") or "", body.get("decisions"))
             except ValueError as e:
                 raise HTTPException(422, str(e)) from e
             self.answered.add(gate["call_id"])
@@ -318,6 +318,8 @@ def create_app(client: AdkClient | None = None, audit_dir: str | os.PathLike | N
     def team_graph() -> dict:
         return app.state.graph()
 
+    # /answer is the name in REVIEW_GATES_SPEC.md; /gate is kept for older clients.
+    @app.post("/api/runs/{run_id}/answer", status_code=202)
     @app.post("/api/runs/{run_id}/gate", status_code=202)
     def answer_gate(run_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
         if not isinstance(body, dict):

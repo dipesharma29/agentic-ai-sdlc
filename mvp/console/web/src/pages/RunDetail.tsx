@@ -11,6 +11,7 @@ import { ADK_DOWN_MESSAGE, GatePanel, TRAIL_ONLY_MESSAGE } from "../components/G
 import { Timeline } from "../components/Timeline";
 import { StoriesPanel, TestsPanel, UsagePanel } from "../components/Panels";
 import { ChangesView } from "../components/DiffView";
+import { driveErrorText } from "../stream";
 
 const TABS = ["timeline", "tests", "usage", "stories", "changes"] as const;
 type Tab = (typeof TABS)[number];
@@ -163,9 +164,17 @@ function RunHeader({ run: r }: { run: RunDetail }) {
         ) : null}
       </div>
       {r.last_error ? (
-        <p className="run-error">
-          <span className="k">The console stopped driving this run:</span> {r.last_error}
-        </p>
+        <div className="run-error">
+          <p>
+            <span className="k">The console stopped driving this run.</span> {driveErrorText(r.last_error)}
+          </p>
+          {driveErrorText(r.last_error) !== r.last_error ? (
+            <details className="run-error-detail">
+              <summary>Details</summary>
+              <p className="mono">{r.last_error}</p>
+            </details>
+          ) : null}
+        </div>
       ) : null}
     </header>
   );

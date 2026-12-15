@@ -560,15 +560,19 @@ class DemoData(unittest.TestCase):
     def test_every_demo_decision_with_a_trail_maps_to_its_session(self):
         rows = feedback_view.decisions(self.out["feedback_db"], runs=self.trails)
         linked = {r["run_id"]: r["session_id"] for r in rows if r["session_id"]}
-        self.assertEqual(linked, {"e-8a02": "s-demo0001", "e-9b13": "s-demo0001", "e-6b71": "s-demo0004",
-                                  "e-2d31": "s-demo0002", "e-4f51": "s-demo0003"})
+        expected = {"e-8a02": "s-demo0001", "e-9b13": "s-demo0001", "e-6b71": "s-demo0004",
+                    "e-2d31": "s-demo0002", "e-4f51": "s-demo0003", "e-7b21": "s-demo0005",
+                    "e-7c32": "s-demo0005", "e-8b21": "s-demo0006"}
+        if "architecture" in feedback_view.GATES and any(r["gate"] == "architecture" for r in rows):
+            expected["e-7d43"] = "s-demo0005"
+        self.assertEqual(linked, expected)
         self.assertTrue(all(r["task"] for r in rows if r["session_id"]))
         self.assertEqual(sorted(r["run_id"] for r in rows if not r["session_id"]), ["e-0a01", "e-0a02"])
 
     def test_usage_across_the_demo_runs(self):
         report = runs.usage_report(self.trails, PRICES)
-        self.assertEqual(report["total"]["runs"], 4)
-        self.assertEqual(sum(d["runs"] for d in report["by_day"]), 4)
+        self.assertEqual(report["total"]["runs"], 6)
+        self.assertEqual(sum(d["runs"] for d in report["by_day"]), 6)
         self.assertEqual(report["runs"][0]["id"], "s-demo0001")
         self.assertEqual(report["as_of"], "2026-12")
 

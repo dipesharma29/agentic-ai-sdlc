@@ -43,8 +43,11 @@ export const FALLBACK_GRAPH: TeamGraph = {
     { id: "dev_team", kind: "sequential", label: "Dev team", parent: null },
     ...agent("orchestrator", "dev_team", 0, TEAM_MODEL, ["create_branch", ...READ]),
     { id: "define_story", kind: "loop", label: "Story loop", parent: "dev_team", max_iterations: 2, order: 1 },
-    ...agent("code_analysis", "define_story", 0, TEAM_MODEL, [...READ, "run_tests", "submit_story"], { submit_story: "story" }),
-    ...agent("architecture", "dev_team", 2, TEAM_MODEL, [...READ, "write_doc"]),
+    ...agent("code_analysis", "define_story", 0, TEAM_MODEL, [...READ, "run_tests", "submit_stories"], { submit_stories: "story" }),
+    { id: "define_design", kind: "loop", label: "Design loop", parent: "dev_team", max_iterations: 2, order: 2 },
+    ...agent("architecture", "define_design", 0, TEAM_MODEL, [...READ, "write_doc", "submit_architecture"], {
+      submit_architecture: "architecture",
+    }),
     { id: "build_and_verify", kind: "loop", label: "Build loop", parent: "dev_team", max_iterations: 3, order: 3 },
     ...agent("coding", "build_and_verify", 0, TEAM_MODEL, [...READ, "edit_file", "create_file", "run_tests", "show_changes"]),
     ...agent("testing", "build_and_verify", 1, TEAM_MODEL, [...READ, "create_file", "edit_new_test", "run_tests"]),
@@ -163,6 +166,7 @@ export interface Layout {
 
 export const GATE_LABEL: Record<GateKind, string> = {
   story: "Story review (you)",
+  architecture: "Architecture review (you)",
   pr: "PR review (you)",
 };
 
@@ -386,29 +390,51 @@ export function fitZoom(layout: Pick<Layout, "width" | "height">, w: number, h: 
 }
 
 /**
+ * The smallest zoom the graph opens at. Its smallest text is 12px, the floor for any text
+ * (DESIGN.md section 2), so below 100% it would be unreadable on a projector. When the team
+ * does not fit at this zoom, the pane scrolls instead ("Fit" still shows all of it).
+ */
+export const READABLE_ZOOM = 1;
+
+/** Whether the layout's width fits the pane at the readable zoom, so it only scrolls down. */
+function fitsWidth(l: Pick<Layout, "width">, w: number): boolean {
+  return l.width * READABLE_ZOOM <= w;
+}
+
+/**
  * The layout that shows the team biggest in a w x h pane (capped at 100%, where every
- * candidate is equally readable, so the first, the narrow one, wins a tie).
+ * candidate is equally readable, so the first, the narrow one, wins a tie). When none fits
+ * at the readable zoom, one whose width fits wins, so the pane scrolls one way only.
  */
 export function bestLayout(graph: TeamGraph, w: number | null, h: number | null): Layout {
   if (!w || !h) return layoutGraph(graph, BELOW);
-  let best: Layout | null = null;
-  let bestZoom = -1;
-  for (const mode of LAYOUT_MODES) {
+  const scored = LAYOUT_MODES.map((mode) => {
     const l = layoutGraph(graph, mode);
-    const z = Math.min(1, fitZoom(l, w, h - FIT_TOP));
-    if (z > bestZoom + 0.005) {
-      best = l;
-      bestZoom = z;
+    return { l, z: Math.min(1, fitZoom(l, w, h - FIT_TOP)) };
+  });
+  const pick = (list: typeof scored): Layout | null => {
+    let best: Layout | null = null;
+    let bestZoom = -1;
+    for (const { l, z } of list) {
+      if (z > bestZoom + 0.005) {
+        best = l;
+        bestZoom = z;
+      }
     }
+    return best;
+  };
+  if (!scored.some((c) => c.z >= READABLE_ZOOM)) {
+    const wide = pick(scored.filter((c) => fitsWidth(c.l, w)));
+    if (wide) return wide;
   }
-  return best ?? layoutGraph(graph, BELOW);
+  return pick(scored) ?? layoutGraph(graph, BELOW);
 }
 
 /* ---------- State ---------- */
 
 export type NodeState = AgentRunState | "skipped";
 
-const STAGE_OF_GATE: Record<GateKind, string> = { story: "story_gate", pr: "pr_gate" };
+const STAGE_OF_GATE: Record<GateKind, string> = { story: "story_gate", architecture: "design_gate", pr: "pr_gate" };
 
 /**
  * The run's graph state: the backend's `graph_state`, or (older backend) one derived from
@@ -481,6 +507,11 @@ export function stateClass(state: NodeState, active = false): string {
 export function loopRound(frame: LaidFrame, layout: Layout, gs: GraphState, run?: RunDetail | null): number {
   const known = gs.loops?.[frame.id];
   if (known && typeof known.round === "number") return known.round;
+  // an open gate inside this loop knows its round (older graph_state has no design loop)
+  const open = run?.gate;
+  if (open && typeof open.round === "number" && layout.gates.some((g) => g.loop === frame.id && g.gate === open.kind)) {
+    return open.round;
+  }
   let round = 0;
   for (const a of layout.agents) {
     if (a.loop !== frame.id) continue;
@@ -520,4 +551,31 @@ export function fitViewport(
   const inner = Math.max(1, h - top);
   const zoom = Math.min(maxZoom, Math.max(minZoom, fitZoom(layout, w, inner, padding)));
   return { x: (w - layout.width * zoom) / 2, y: top + (inner - layout.height * zoom) / 2, zoom };
+}
+
+/**
+ * The viewport the graph opens at: the fit, but never below READABLE_ZOOM. When the team is
+ * bigger than the pane at that zoom, the view centres on the focus node (the one the run is
+ * on), kept inside the layout box, and the pane scrolls for the rest.
+ */
+export function readableViewport(
+  layout: Pick<Layout, "width" | "height">,
+  w: number,
+  h: number,
+  focus?: { x: number; y: number; w: number; h: number } | null,
+): { x: number; y: number; zoom: number } {
+  const fit = fitViewport(layout, w, h, { minZoom: READABLE_ZOOM });
+  const { zoom } = fit;
+  const inner = Math.max(1, h - FIT_TOP);
+  const pad = 8;
+  const place = (size: number, pane: number, start: number, centred: number, at: number | null) => {
+    if (size * zoom <= pane) return centred;
+    const want = at == null ? start + pad : start + pane / 2 - at * zoom;
+    return Math.min(start + pad, Math.max(start + pane - size * zoom - pad, want));
+  };
+  return {
+    zoom,
+    x: place(layout.width, w, 0, fit.x, focus ? focus.x + focus.w / 2 : null),
+    y: place(layout.height, inner, FIT_TOP, fit.y, focus ? focus.y + focus.h / 2 : null),
+  };
 }

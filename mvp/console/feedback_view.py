@@ -1,5 +1,5 @@
-"""The feedback store as the console shows it: every human decision at either gate,
-newest first, optionally for one gate.
+"""The feedback store as the console shows it: every human decision at any gate (story,
+architecture, PR), newest first, optionally for one gate.
 
 Reads feedback.store.SqliteFeedbackStore. Standard library only, so CI tests it. A missing
 database is an empty list, never an error, and is never created by reading.
@@ -10,7 +10,7 @@ from pathlib import Path
 
 from feedback.store import DEFAULT_DB, SqliteFeedbackStore
 
-GATES = ("story", "pr")
+GATES = ("story", "architecture", "pr")
 
 
 def db_path() -> Path:
@@ -53,11 +53,12 @@ def decisions(path: str | os.PathLike | None = None, gate: str | None = None,
 
     Args:
         path: the SQLite file; defaults to db_path(). Missing means no decisions.
-        gate: "story" or "pr" to keep only that gate's decisions; None keeps all.
+        gate: "story", "architecture" or "pr" to keep only that gate's decisions; None
+            keeps all.
         runs: {session id: trail records} used to find each decision's session.
 
     Raises:
-        ValueError: gate is neither None, "story" nor "pr".
+        ValueError: gate is not None or one of GATES.
     """
     if gate is not None and gate not in GATES:
         raise ValueError(f"gate must be one of {', '.join(GATES)}")

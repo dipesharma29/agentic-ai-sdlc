@@ -79,11 +79,20 @@ Each row below was checked by executing something, not by reading the code.
   - The order and the retry caps are fixed in code with `SequentialAgent` and `LoopAgent`:
     up to 2 story rounds and 2 build rounds.
   - Each agent gets only the tools its role needs.
-- **Story gate** (`gates.py`).
-  - Code Analysis submits a user story, and a human approves it, edits it, sends it back
-    with a comment, or rejects it.
-  - No later agent runs without an approved story.
-- **Architecture agent.** Runs once the story is approved.
+- **Review gates v2** (branch `feat/poc-review-feedback`, 15 December 2026, contract in
+  `mvp/REVIEW_GATES_SPEC.md`). Unit-tested with fake contexts and a scripted model;
+  **not yet run live**.
+  - Story gate: `submit_stories` takes 1 to 5 plain-language stories (jargon checked by
+    code, technical detail in `technical_notes`); the human decides on each one;
+    approved stories are locked, dropped ones never come back, and an unknown decision
+    word is a send-back. Its pending result carries the stories, which the console reads.
+    `call_agent.py` answers it per story (`--story S2`).
+  - Architecture review: `submit_architecture` with the `doc_paths` diff; Coding needs
+    both approvals. Up to 2 design rounds.
+  - Rounds count gate openings, which fixes the uncapped story send-back from PR #12.
+  - The PR body gets a `## Test results` section written by code; `run_tests` reports
+    each test case (`tests.cases`, at most 300).
+- **Architecture agent.** Runs once the stories are approved.
   - It decides whether the change affects the architecture: a new page, endpoint, module,
     dependency, data model or integration.
   - If so, it writes an ADR and updates the architecture document with `write_doc`, which
@@ -104,7 +113,7 @@ Each row below was checked by executing something, not by reading the code.
   - A new run clears the previous run's verdicts.
   - After the Orchestrator the work is on an `agent/*` branch, or the run stops.
 - **Feedback store** (`mvp/feedback/`).
-  - Every decision at either gate is saved.
+  - Every decision at a gate is saved (stages `story`, `architecture`, `pr`).
   - Past comments for the same repo become `lessons` for the next run.
 - **Hybrid search.** `semantic_search` (`mvp/code_index/`) sits next to `search_code`.
 - **Models.** Code Review runs on `gemini-3.5-flash`, every other agent on
@@ -161,7 +170,10 @@ Each row below was checked by executing something, not by reading the code.
    tests and Testing added none.
 9. **Code Analysis does not reproduce a reported bug before writing a story** (rehearsal
    2). The story gate caught it, but only because the human checked.
-10. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
+10. **Review gates v2 have not met Gemini.** The `submit_stories` declaration has its
+   `$ref` inlined so the model sees each story's fields; whether flash-lite splits
+   requests well and writes plain language is untested.
+11. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 
 ---

@@ -12,12 +12,15 @@ import importlib
 import threading
 
 ROOT = "dev_team"
-GATE_TOOLS = {"submit_story": "story", "commit_and_open_pr": "pr"}  # as in dev_team/audit.py
+# As in dev_team/audit.py; submit_story is the story gate of the team before submit_stories.
+GATE_TOOLS = {"submit_stories": "story", "submit_story": "story", "submit_architecture": "architecture",
+              "commit_and_open_pr": "pr"}
 LABELS = {
     "dev_team": "Dev team",
     "orchestrator": "Orchestrator",
     "define_story": "Story loop",
     "code_analysis": "Code analysis",
+    "define_design": "Design loop",
     "architecture": "Architecture",
     "build_and_verify": "Build loop",
     "coding": "Coding",
@@ -90,8 +93,8 @@ def _static() -> list[dict]:
     read = ["list_files", "search_code", "semantic_search", "read_file"]
     agents = [  # (id, parent, order, model, tools), in agent.py's order
         ("orchestrator", "dev_team", 0, TEAM_MODEL, ["create_branch", *read]),
-        ("code_analysis", "define_story", 0, TEAM_MODEL, [*read, "run_tests", "submit_story"]),
-        ("architecture", "dev_team", 2, TEAM_MODEL, [*read, "write_doc"]),
+        ("code_analysis", "define_story", 0, TEAM_MODEL, [*read, "run_tests", "submit_stories"]),
+        ("architecture", "define_design", 0, TEAM_MODEL, [*read, "write_doc", "submit_architecture"]),
         ("coding", "build_and_verify", 0, TEAM_MODEL,
          [*read, "edit_file", "create_file", "run_tests", "show_changes"]),
         ("testing", "build_and_verify", 1, TEAM_MODEL,
@@ -104,6 +107,8 @@ def _static() -> list[dict]:
                            "parent": None},
               "define_story": {"id": "define_story", "kind": "loop", "label": label("define_story"),
                                "parent": "dev_team", "order": 1, "max_iterations": 2},
+              "define_design": {"id": "define_design", "kind": "loop", "label": label("define_design"),
+                                "parent": "dev_team", "order": 2, "max_iterations": 2},
               "build_and_verify": {"id": "build_and_verify", "kind": "loop",
                                    "label": label("build_and_verify"), "parent": "dev_team", "order": 3,
                                    "max_iterations": 3}}

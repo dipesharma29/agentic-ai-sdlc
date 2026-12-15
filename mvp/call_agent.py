@@ -2,12 +2,15 @@
 
 Usage:
   python call_agent.py "The About link on the home page is broken. Fix it."
-  python call_agent.py --approve <session_id>   # approve what is pending (story or PR)
-  python call_agent.py --reject  <session_id>   # reject it
+  python call_agent.py --approve <session_id>   # approve what is pending (every story,
+                                               # the design or the PR)
+  python call_agent.py --reject  <session_id>   # reject it: the run stops
   python call_agent.py --reject  <session_id> --comment "Also handle paging"
-                                               # dev_team story: send it back to revise
-  python call_agent.py --approve <session_id> --edit "As a ..., I want ..."
-                                               # dev_team story: approve an edited story
+                                               # send it back to revise (at the story gate:
+                                               # every open story, or only --story S2)
+  python call_agent.py --approve <session_id> --story S2 --edit "As a ..., I want ..."
+                                               # story gate: approve S2 with edited text;
+                                               # --story may be left out if one story is open
   python call_agent.py --approve <session_id> --edit-file story.txt
   python call_agent.py --reject  <session_id> --comment-file comment.txt
                                                # the same, with the text read from a file:
@@ -75,7 +78,7 @@ def run(session_id, parts):
                     hint = (fc["args"].get("toolConfirmation") or {}).get("hint", "")
                     print(f"\n>>> APPROVAL NEEDED for {original.get('name')}:")
                     # The story gate's hint holds the story itself; the PR gate's is generic.
-                    if original.get("name") == "submit_story" and hint:
+                    if original.get("name") in ("submit_story", "submit_stories") and hint:
                         print(hint)
                     else:
                         print(json.dumps(original.get("args", {}))[:600])
@@ -104,7 +107,7 @@ def pending_approval(session: dict) -> dict | None:
 
 
 OPTIONS = {"--comment": "comment", "--edit": "edited_story",
-           "--comment-file": "comment", "--edit-file": "edited_story"}
+           "--comment-file": "comment", "--edit-file": "edited_story", "--story": "story"}
 
 
 def gate_payload(options: list[str]) -> dict:
@@ -119,8 +122,8 @@ def gate_payload(options: list[str]) -> dict:
         OSError: a file that cannot be read.
     """
     if len(options) % 2 or any(o not in OPTIONS for o in options[::2]):
-        raise ValueError("Options are --comment, --edit, --comment-file and --edit-file, "
-                         "each followed by one value")
+        raise ValueError("Options are --comment, --edit, --comment-file, --edit-file and "
+                         "--story, each followed by one value")
     payload = {"comment": "", "edited_story": ""}
     seen = set()
     for option, value in zip(options[::2], options[1::2], strict=True):
@@ -133,12 +136,63 @@ def gate_payload(options: list[str]) -> dict:
     return payload
 
 
+def stories_answer(confirmed: bool, options: dict, call: dict) -> tuple[bool, dict]:
+    """(confirmed, payload) for the stories gate (submit_stories), which decides per story.
+
+    --approve approves every open story; with --edit, the story in --story (or the only
+    open one) is approved with that text. --reject with a comment sends every open story
+    back, or only the one in --story. --reject alone rejects the whole set: the run stops.
+
+    Raises:
+        ValueError: an option the gate cannot use, or an unknown or missing story id.
+    """
+    shown = ((call.get("args") or {}).get("toolConfirmation") or {}).get("payload") or {}
+    open_ids = [str(s.get("id")) for s in shown.get("stories") or []
+                if isinstance(s, dict) and s.get("id") and not s.get("locked")]
+    story = options.get("story", "").upper()
+    comment, edited = options.get("comment", ""), options.get("edited_story", "")
+    if story and story not in open_ids:
+        raise ValueError(f"No open story {story} at this gate; open: {', '.join(open_ids) or 'none'}")
+    if not confirmed:
+        if edited:
+            raise ValueError("--edit goes with --approve")
+        if not comment:
+            if story:
+                raise ValueError("--story with --reject needs --comment: it sends that story back")
+            return False, {"decisions": [], "comment": ""}
+        targets = [story] if story else open_ids
+        decisions = [{"id": i, "decision": "send_back" if i in targets else "approve",
+                      "comment": comment if i in targets else "", "edited": ""} for i in open_ids]
+        return True, {"decisions": decisions, "comment": ""}
+    if edited and not story:
+        if len(open_ids) != 1:
+            raise ValueError("--edit needs --story when more than one story is open: "
+                             + ", ".join(open_ids))
+        story = open_ids[0]
+    if story and not edited:
+        raise ValueError("--story with --approve needs --edit")
+    decisions = [{"id": i, "decision": "edit" if i == story else "approve", "comment": "",
+                  "edited": edited if i == story else ""} for i in open_ids]
+    return True, {"decisions": decisions, "comment": comment}
+
+
+def answer_payload(confirmed: bool, options: dict, call: dict) -> tuple[bool, dict]:
+    """(confirmed, payload) for the gate in call. Only the stories gate uses --story."""
+    tool = ((call.get("args") or {}).get("originalFunctionCall") or {}).get("name")
+    if tool == "submit_stories":
+        return stories_answer(confirmed, options, call)
+    if options.get("story"):
+        raise ValueError("--story is only for the stories gate")
+    return confirmed, {"comment": options.get("comment", ""),
+                       "edited_story": options.get("edited_story", "")}
+
+
 def print_next_steps(session_id: str) -> None:
     """The commands that answer the gate the run stopped at: bare, one per line, so a whole
     line can be copied into a terminal and run."""
     print("\nTo approve, run:")
     print(f"python call_agent.py --approve {session_id}")
-    print("To reject, run (at the story gate, add --comment \"...\" to have it revised):")
+    print("To reject and stop the run, run (add --comment \"...\" to send it back instead):")
     print(f"python call_agent.py --reject {session_id}")
 
 
@@ -157,7 +211,7 @@ def main():
                      "run is still going. Answering twice would replay the run.")
         confirmed = sys.argv[1] == "--approve"
         try:
-            payload = gate_payload(sys.argv[3:])
+            confirmed, payload = answer_payload(confirmed, gate_payload(sys.argv[3:]), call)
         except (ValueError, OSError) as e:
             sys.exit(f"{e}. See: python call_agent.py")
         answer = {"functionResponse": {"id": call["id"], "name": "adk_request_confirmation",

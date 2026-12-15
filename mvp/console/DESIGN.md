@@ -214,6 +214,8 @@ editable. Errors inline below the field in `--danger-text`.
   stripe, no icon.
 - Runs columns: Status (140px) | Task (fluid) | Stage (140, optional) | Tests (80) |
   Tokens (96, optional) | Cost (est.) (96) | Started (128) | Duration (88, optional) | PR (72).
+- Feedback columns: Time (128) | Review (176) | Verdict (120) | Comment (fluid, the widest) |
+  Run (200) | Repo (176, optional, hidden below 1440px).
   Empty value is `-` in `--text-3`, never blank.
 
 ### Status badge
@@ -224,6 +226,7 @@ from one semantic family. Text only: no dots, no icons.
 |---|---|---|
 | running | Running | accent (`--accent-text/bg/border`) |
 | waiting_story | Needs you: story | warning |
+| waiting_design | Needs you: architecture | warning |
 | waiting_pr | Needs you: PR | warning |
 | pr_opened | PR opened | success |
 | committed | Committed | success |
@@ -233,16 +236,18 @@ from one semantic family. Text only: no dots, no icons.
 
 Story verdict badges use the same component: approved (success "Approved"),
 approved_edited (success "Approved, edited"), sent_back (warning "Sent back"),
-rejected (danger "Rejected"), pending (neutral "Pending").
+rejected (danger "Rejected"), pending (neutral "Pending"). A single story of a version can
+also be dropped (neutral "Dropped").
 
 ### Pipeline stepper (run detail)
-A single horizontal row of the 8 stages, full content width, 72px tall. Each stage is a
+A single horizontal row of the 9 stages, full content width, 72px tall. Each stage is a
 column: node (centred), label below (`--text-sm`, 500 if active/waiting), then a meta line
 (`--text-xs` `--text-3`: duration, and `x2` when `rounds > 1`). Nodes are joined by a 1px
 `--border` line; the segment before a done node is 2px `--text-1`.
 
-- **Agent stages: circles**, 16px. **Human gates (story_gate, pr_gate): squares**, 16px,
-  radius 2, and their label reads "Story review (you)" / "PR review (you)".
+- **Agent stages: circles**, 16px. **Human gates (story_gate, design_gate, pr_gate):
+  squares**, 16px, radius 2, and their label reads "Story review (you)" /
+  "Architecture review (you)" / "PR review (you)".
 - States:
   - pending: 1px `--border-control` outline, white fill.
   - active: 2px `--accent` outline, `--accent-bg` fill; label `--text-1` 500. Under
@@ -294,6 +299,30 @@ most prominent thing on the page and the only amber-framed surface.
   note says "No revision round is left, so this cannot be sent back. Approve or reject."
   A 422 shows the server's detail as the error line. 409 from the API shows "This gate was already answered or
   changed. Refreshed." and reloads the run.
+
+### Review gates v2 (REVIEW_GATES_SPEC.md section 3)
+- **Story review:** feature summary on top, then one card per story (1px `--border`,
+  radius 8, 16px padding): id (mono) and title, user story, criteria, out of scope, and a
+  closed "Technical notes (for developers)" disclosure. The user story is `--text-lg`, as
+  in the old panel. Plain-language warnings are a quiet
+  note (`--text-3`, 2px left rule), never amber. Each card ends with a segmented
+  Approve / Edit / Send back / Drop (Approve preselected), 40px tall with `--text-md`
+  labels; "Add a comment" and the technical notes summary are at least 32px tall. Edit swaps
+  the user story for a textarea; Send back and Drop open the card's comment (required for
+  Send back). A dropped card sits on `--bg-canvas`, its whole body in `--text-3`, the user
+  story struck through, with a neutral "Dropped" badge by the title. An old single-story
+  gate (tool `submit_story`) shows as one card S1 without Drop, and its answer is sent as
+  approve, edit, send_back or reject, which that gate takes. Locked cards sit on `--bg-canvas` with a success
+  badge "Approved in an earlier round" and no controls. The side column holds the summary
+  line ("3 approved, 1 sent back, 0 dropped"), an optional comment on the whole set,
+  "Submit decisions" (primary) and "Reject all" (two-step, "Reject all and stop").
+- **Architecture review:** neutral badge "Design changes" / "No design impact", summary at
+  `--text-lg`, files changed (mono list), the docs diff in the Diff view (plain text in a
+  code block when it is not a diff), then the usual comment and buttons.
+- **PR review tests:** a bordered "Tests" block above the diff: counts (failed in
+  `--danger-text`), "Ran after the last change" (`--text-3`) or "Code changed after the
+  last test run" (`--danger-text`, not amber: no person is needed), failures as in the
+  Tests tab, new test files, and a closed list of every case.
 
 ### Buttons
 
@@ -355,6 +384,8 @@ Per file: a `<details>` header 36px, `--bg-canvas`, `1px --border`, radius 4 (to
 when open), mono `--text-sm` path, right side `+12 -3` (success/danger text, tabular).
 Collapsed by default when there are more than 3 files.
 Body: mono 13px / 20px, `white-space: pre`, horizontal scroll inside the file block only.
+The diff never widens its column (`min-width: 0` on the diff and every grid item around it),
+so it never runs under the gate's answer column or past the drawer's edge.
 Gutter: old/new line numbers 40px each, `--text-3`, right-aligned, not selectable.
 Added line bg `--success-bg`, marker `+` in `--success-text`; removed line bg
 `--danger-bg`, marker `-` in `--danger-text`; text itself stays `--text-1`. Hunk header
@@ -367,7 +398,9 @@ The latest version shows in full: verdict badge + "Version 3" + time, story at
 `--text-lg`, criteria list, out of scope, reviewer comment in a `--bg-canvas` block with
 "Comment" label. Earlier versions collapse into a `<details>` "2 earlier versions"; each
 shows version, verdict badge, comment and the story at `--text-md`. 32px between runs,
-separated by `1px --border-subtle`. Not cards.
+separated by `1px --border-subtle`. Not cards. In a later round's version, a story
+approved in an earlier round (locked) has the success badge "Approved in an earlier
+round", never "Pending".
 
 ### Usage page
 - Totals: one row of four figures, plain layout (no boxes): label `--text-sm` `--text-3`
@@ -454,11 +487,19 @@ Before the demo, open every page at 1280x720 and look from 3 m away:
    `--bg-canvas` header; the gate panel has the amber header strip; the stepper uses filled
    shapes for done/waiting/failed, not thin outlines.
 4. States are readable without colour: badges carry words, gates are squares, the
-   waiting stage says "Waiting for you".
+   waiting stage says "Waiting for you". Only the gate says that: on the Dashboard graph
+   the agent whose gate is open reads "Paused for review", neutral.
 5. The gate panel is visible without scrolling at 1280x720 on the run detail page
    (header + stepper + panel top fit in 720px: about 120 + 96 + 44 px before content).
 6. Click targets for the gate are 40px tall; the presenter can hit them quickly.
 7. No motion except the active node; nothing flickers on poll refresh.
+8. The Dashboard team graph opens at 100% zoom or more, so its 12px text stays 12px.
+   When the team does not fit at that zoom the pane scrolls (wheel or drag), centred on
+   the node the run is on, and a layout that fits the pane's width is preferred. "Fit"
+   still shows the whole team at once.
+9. A failed answer or stream shows a plain sentence in the run header ("The dev team
+   service did not accept the answer. Try again, or check the dev team service."), with
+   the raw error under a closed "Details".
 
 ## 11. Do not
 

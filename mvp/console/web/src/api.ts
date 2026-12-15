@@ -3,6 +3,7 @@
 export type RunStatus =
   | "running"
   | "waiting_story"
+  | "waiting_design"
   | "waiting_pr"
   | "pr_opened"
   | "committed"
@@ -10,7 +11,7 @@ export type RunStatus =
   | "failed"
   | "finished";
 
-export type GateKind = "story" | "pr";
+export type GateKind = "story" | "architecture" | "pr";
 
 export interface TokenPair {
   prompt: number;
@@ -46,6 +47,7 @@ export type StageKey =
   | "code_analysis"
   | "story_gate"
   | "architecture"
+  | "design_gate"
   | "coding"
   | "testing"
   | "code_review"
@@ -61,19 +63,70 @@ export interface Stage {
   duration_ms: number | null;
 }
 
+/** One small user story (REVIEW_GATES_SPEC "Story"). */
+export interface Story {
+  id: string;
+  title: string;
+  user_story: string;
+  acceptance_criteria: string[];
+  out_of_scope: string;
+  /** For developers; the gate keeps it behind a disclosure. */
+  technical_notes?: string;
+  /** Approved in an earlier round: shown without controls. */
+  locked?: boolean;
+}
+
 export interface StoryBody {
+  /** The first story's fields, kept for older clients. */
   user_story: string;
   acceptance_criteria: string[];
   out_of_scope: string;
   text: string;
+  /** Absent on an older backend: the panel then builds one story from the fields above. */
+  feature_summary?: string;
+  stories?: Story[];
+  /** "S2: 'endpoint'": wording the plain-language check still flagged. */
+  plain_language_warnings?: string[];
+}
+
+export interface ArchitectureBody {
+  design_impact: boolean;
+  summary: string;
+  files: string[];
+  docs_diff: string;
+}
+
+/** One test case, when the repository reports them. */
+export interface TestCase {
+  test: string;
+  outcome: "passed" | "failed" | "skipped" | string;
+}
+
+export interface PrTests {
+  /** The last run_tests result of the task; null when no tests ran. */
+  latest: (TestResult & { cases?: TestCase[] }) | null;
+  /** False when the code changed after that run. */
+  fresh: boolean;
+  new_test_files: string[];
+}
+
+export interface PrBody {
+  title: string;
+  body: string;
+  /** Absent on an older backend. */
+  tests?: PrTests | null;
 }
 
 export interface Gate {
   kind: GateKind;
+  /** The gate tool's name. "submit_story" marks the single-story gate of older runs. */
+  tool?: string;
   /** Null when the gate is known only from the audit trail (ADK down or unaware): it cannot be answered. */
   call_id: string | null;
   story: StoryBody | null;
-  pr: { title: string; body: string } | null;
+  /** Set on the architecture review; absent on an older backend. */
+  architecture?: ArchitectureBody | null;
+  pr: PrBody | null;
   /** Revision round the gate is in (1-based); null or absent when unknown. */
   round?: number | null;
   /** Rounds the team allows; null or absent when unknown. */
@@ -151,8 +204,25 @@ export interface RunUsage {
 
 export type StoryVerdict = "approved" | "approved_edited" | "sent_back" | "rejected" | "pending";
 
+/**
+ * One story of a version, with the human's decision on it. `verdict` takes the console words
+ * (approved, approved_edited, sent_back, dropped, pending) or the answer words (approve, edit,
+ * send_back, drop); the badge reads either.
+ */
+export interface VersionStory extends Story {
+  verdict?: string | null;
+  /** The answer word (approve, edit, send_back, drop); null while pending. */
+  decision?: string | null;
+  comment?: string | null;
+  /** The human's text when the story was edited. */
+  edited?: string | null;
+}
+
 export interface StoryVersion {
   version: number;
+  /** Every story of this version; absent or empty on an older backend (one story, the fields below). */
+  stories?: VersionStory[];
+  feature_summary?: string;
   proposed_at: string | null;
   user_story: string;
   acceptance_criteria: string[];
@@ -261,12 +331,24 @@ export type RunDetailWire = Omit<RunDetail, "tests" | "tests_results"> & {
   tests_summary?: TestCounts | null;
 };
 
-export type GateAction = "approve" | "edit" | "send_back" | "reject";
+export type GateAction = "approve" | "edit" | "send_back" | "reject" | "decide";
+
+export type StoryChoice = "approve" | "edit" | "send_back" | "drop";
+
+/** The human's answer on one story (REVIEW_GATES_SPEC "The human's answer"). */
+export interface StoryDecision {
+  id: string;
+  decision: StoryChoice;
+  comment: string;
+  edited: string;
+}
 
 export interface GateAnswer {
   action: GateAction;
   comment?: string;
   edited_story?: string;
+  /** Story gate, action "decide": one per story that is not locked. */
+  decisions?: StoryDecision[];
   call_id?: string;
 }
 
@@ -283,6 +365,9 @@ export interface StoryRow {
   run_id: string;
   task: string;
   version: number;
+  /** Every story of this version; absent or empty on an older backend. */
+  stories?: VersionStory[];
+  feature_summary?: string;
   verdict: StoryVerdict;
   user_story: string;
   acceptance_criteria: string[];
@@ -294,7 +379,8 @@ export interface StoryRow {
 export interface FeedbackDecision {
   id: number | string;
   repo: string | null;
-  stage: GateKind;
+  /** "story", "architecture" or "pr"; free text in the store. */
+  stage: GateKind | string;
   decision: "approved" | "changes_requested" | "rejected";
   comment: string | null;
   story: string | null;

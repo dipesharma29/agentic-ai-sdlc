@@ -76,5 +76,65 @@ class GatePayload(unittest.TestCase):
             call_agent.gate_payload(["--comment-file", "no/such/file.txt"])
 
 
+def stories_call(*ids: str, locked: tuple = ()) -> dict:
+    stories = [{"id": i, "locked": i in locked} for i in ids]
+    return {"id": "c", "name": "adk_request_confirmation", "args": {
+        "originalFunctionCall": {"name": "submit_stories"},
+        "toolConfirmation": {"payload": {"stories": stories}}}}
+
+
+class StoriesAnswer(unittest.TestCase):
+    """The stories gate decides per story; the old single-story payload no longer fits."""
+
+    def answer(self, confirmed, options, call=None):
+        opts = call_agent.gate_payload(options)
+        return call_agent.answer_payload(confirmed, opts, call or stories_call("S1", "S2", "S3", locked=("S1",)))
+
+    def test_approve_approves_every_open_story(self):
+        confirmed, payload = self.answer(True, [])
+        self.assertTrue(confirmed)
+        self.assertEqual([(d["id"], d["decision"]) for d in payload["decisions"]],
+                         [("S2", "approve"), ("S3", "approve")])
+
+    def test_reject_with_a_comment_sends_back_instead_of_stopping(self):
+        confirmed, payload = self.answer(False, ["--comment", "Say who sees it"])
+        self.assertTrue(confirmed)
+        self.assertEqual([(d["id"], d["decision"], d["comment"]) for d in payload["decisions"]],
+                         [("S2", "send_back", "Say who sees it"), ("S3", "send_back", "Say who sees it")])
+
+    def test_reject_with_a_comment_and_a_story_sends_back_only_that_one(self):
+        _, payload = self.answer(False, ["--comment", "Shorter", "--story", "s3"])
+        self.assertEqual([(d["id"], d["decision"]) for d in payload["decisions"]],
+                         [("S2", "approve"), ("S3", "send_back")])
+
+    def test_plain_reject_rejects_the_whole_set(self):
+        self.assertEqual(self.answer(False, []), (False, {"decisions": [], "comment": ""}))
+
+    def test_edit_needs_a_story_when_several_are_open(self):
+        with self.assertRaises(ValueError):
+            self.answer(True, ["--edit", "As a clerk"])
+        _, payload = self.answer(True, ["--edit", "As a clerk", "--story", "S2"])
+        self.assertEqual(payload["decisions"][0], {"id": "S2", "decision": "edit", "comment": "",
+                                                   "edited": "As a clerk"})
+        self.assertEqual(payload["decisions"][1]["decision"], "approve")
+
+    def test_edit_with_one_open_story_needs_no_id(self):
+        _, payload = self.answer(True, ["--edit", "As a clerk"], stories_call("S1"))
+        self.assertEqual(payload["decisions"], [{"id": "S1", "decision": "edit", "comment": "",
+                                                 "edited": "As a clerk"}])
+
+    def test_unknown_or_locked_story_is_refused(self):
+        for story in ("S9", "S1"):
+            with self.subTest(story=story), self.assertRaises(ValueError):
+                self.answer(False, ["--comment", "x", "--story", story])
+
+    def test_other_gates_keep_the_plain_payload(self):
+        call = {"args": {"originalFunctionCall": {"name": "submit_architecture"}}}
+        self.assertEqual(call_agent.answer_payload(False, {"comment": "Add a diagram", "edited_story": ""}, call),
+                         (False, {"comment": "Add a diagram", "edited_story": ""}))
+        with self.assertRaises(ValueError):
+            call_agent.answer_payload(True, {"comment": "", "edited_story": "", "story": "S1"}, call)
+
+
 if __name__ == "__main__":
     unittest.main()

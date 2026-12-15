@@ -11,6 +11,7 @@ export interface BadgeSpec {
 const RUN: Record<RunStatus, BadgeSpec> = {
   running: { label: "Running", family: "accent" },
   waiting_story: { label: "Needs you: story", family: "warning" },
+  waiting_design: { label: "Needs you: architecture", family: "warning" },
   waiting_pr: { label: "Needs you: PR", family: "warning" },
   pr_opened: { label: "PR opened", family: "success" },
   committed: { label: "Committed", family: "success" },
@@ -25,6 +26,17 @@ const VERDICT: Record<StoryVerdict, BadgeSpec> = {
   sent_back: { label: "Sent back", family: "warning" },
   rejected: { label: "Rejected", family: "danger" },
   pending: { label: "Pending", family: "neutral" },
+};
+
+/** Per-story decisions, in the console's words or the answer's words. */
+const STORY_DECISION: Record<string, BadgeSpec> = {
+  approve: VERDICT.approved,
+  edit: VERDICT.approved_edited,
+  edited: VERDICT.approved_edited,
+  send_back: VERDICT.sent_back,
+  changes_requested: VERDICT.sent_back,
+  drop: { label: "Dropped", family: "neutral" },
+  dropped: { label: "Dropped", family: "neutral" },
 };
 
 const FEEDBACK: Record<string, BadgeSpec> = {
@@ -43,7 +55,9 @@ export function runBadge(status: string): BadgeSpec {
 }
 
 export function verdictBadge(verdict: string): BadgeSpec {
-  return VERDICT[verdict as StoryVerdict] ?? { label: humanise(verdict || "unknown"), family: "neutral" };
+  return (
+    VERDICT[verdict as StoryVerdict] ?? STORY_DECISION[verdict] ?? { label: humanise(verdict || "unknown"), family: "neutral" }
+  );
 }
 
 export function feedbackBadge(decision: string): BadgeSpec {
@@ -51,7 +65,7 @@ export function feedbackBadge(decision: string): BadgeSpec {
 }
 
 export function needsHuman(status: string): boolean {
-  return status === "waiting_story" || status === "waiting_pr";
+  return status === "waiting_story" || status === "waiting_design" || status === "waiting_pr";
 }
 
 export function isActive(status: string): boolean {

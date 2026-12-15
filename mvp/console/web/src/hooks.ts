@@ -91,3 +91,16 @@ export function useNow(on: boolean, every = 1000): Date {
   }, [on, every]);
   return now;
 }
+
+/** Ask before leaving the page while `dirty` (an unsent comment or edit). */
+export function useLeaveWarning(dirty: boolean): void {
+  useEffect(() => {
+    if (!dirty) return;
+    const onLeave = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, [dirty]);
+}
