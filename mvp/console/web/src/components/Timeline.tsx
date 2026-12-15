@@ -61,7 +61,9 @@ const GATE_NAME: Record<string, string> = { story: "Story", pr: "PR" };
 export function humanDetail(detail: string | null): string | null {
   if (!detail) return detail;
   const t = detail.trim();
-  if (!t.startsWith("{") || !t.endsWith("}")) return detail;
+  if (!t.startsWith("{")) return detail;
+  // the trail cuts long values, so the JSON may have lost its end: read the pairs it still has
+  if (!t.endsWith("}")) return looseDetail(t) ?? detail;
   try {
     const obj = JSON.parse(t) as unknown;
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return detail;
@@ -72,6 +74,18 @@ export function humanDetail(detail: string | null): string | null {
   } catch {
     return detail;
   }
+}
+
+/** `{"a": "x", "b": 2, "c": "long…` -> "a: x, b: 2, c: long…"; null when nothing is readable. */
+function looseDetail(t: string): string | null {
+  const parts: string[] = [];
+  const re = /"([\w-]+)"\s*:\s*("((?:[^"\\]|\\.)*)"?|[^,}]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(t))) {
+    const raw = m[3] !== undefined ? m[3].replace(/\\n/g, " ").replace(/\\(.)/g, "$1") : m[2].trim();
+    parts.push(`${m[1]}: ${raw}`);
+  }
+  return parts.length ? parts.join(", ") : null;
 }
 
 /**

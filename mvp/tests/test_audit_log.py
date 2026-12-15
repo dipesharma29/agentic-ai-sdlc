@@ -14,6 +14,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 MVP = Path(__file__).resolve().parents[1]
 
@@ -88,6 +89,50 @@ class Storage(unittest.TestCase):
         blocker = self.dir / "file"
         blocker.write_text("not a folder", encoding="utf-8")
         self.assertIsNone(audit_log.AuditLog(blocker / "sub").write("s", "run_start"))
+
+
+def _part(text=None, thought=None, function_call=None):
+    """A stand-in for google.genai.types.Part."""
+    return SimpleNamespace(text=text, thought=thought, function_call=function_call)
+
+
+class ReplyText(unittest.TestCase):
+    """model_call records carry the reply's text, cut and redacted."""
+
+    def test_text_parts_are_joined_and_thoughts_and_calls_left_out(self):
+        parts = [_part(thought=True, text="planning..."), _part("The story "), _part("is ready."),
+                 _part(function_call={"name": "submit_story"})]
+        self.assertEqual(audit_log.reply_text(parts), "The story is ready.")
+
+    def test_empty_replies_give_no_text(self):
+        self.assertEqual(audit_log.reply_text(None), "")
+        self.assertEqual(audit_log.reply_text([_part(function_call={"name": "x"}), _part("  ")]), "")
+
+    def test_long_replies_are_cut_at_4000_with_an_ellipsis(self):
+        text = audit_log.reply_text([_part("x" * 5000)])
+        self.assertEqual(len(text), audit_log.MAX_REPLY)
+        self.assertTrue(text.endswith("…"))
+        self.assertEqual(audit_log.reply_text([_part("y" * 4000)]), "y" * 4000)
+
+    def test_written_text_is_redacted_but_not_cut_at_the_usual_limit(self):
+        log = audit_log.AuditLog(Path(tempfile.mkdtemp(prefix="audit-test-")))
+        text = audit_log.reply_text([_part("z" * 3000 + f" pushed with {TOKEN}")])
+        record = log.write("s-1", "model_call", agent="coding", total_tokens=10, text=text)
+        self.assertNotIn(TOKEN, record["text"])
+        self.assertIn("***", record["text"])
+        self.assertNotIn("more characters", record["text"])
+        self.assertEqual(audit_log.read(log.path("s-1"))[0]["text"], record["text"])
+
+    def test_a_secret_across_the_cut_is_masked_before_it_is_cut(self):
+        token = "ghp_" + "A" * 36
+        for secrets in ([], [token]):  # by pattern, and as a known value
+            text = audit_log.reply_text([_part("x" * 3980 + token + " more")], secrets=secrets)
+            self.assertNotIn("ghp_A", text, secrets)
+            self.assertIn("***", text)
+            written = audit_log.redact({"text": text}, secrets=secrets)["text"]
+            self.assertNotIn("ghp_", written)
+        known = "s3cret-value-123"
+        self.assertEqual(audit_log.reply_text([_part(f"x{known}y")], secrets=[known]), "x***y")
 
 
 def _trail() -> list[dict]:

@@ -131,10 +131,22 @@ export interface ModelUsage {
   priced?: boolean;
 }
 
+/** One point per model_call, cumulative (DASHBOARD_SPEC "usage.series"). */
+export interface UsagePoint {
+  seq: number;
+  ts: string;
+  agent: string | null;
+  prompt: number;
+  output: number;
+  cost_usd: number;
+}
+
 export interface RunUsage {
   by_agent: AgentUsage[];
   by_model: ModelUsage[];
   total: { prompt: number; output: number; cost_usd: number };
+  /** Absent on an older backend. */
+  series?: UsagePoint[];
 }
 
 export type StoryVerdict = "approved" | "approved_edited" | "sent_back" | "rejected" | "pending";
@@ -165,6 +177,65 @@ export interface Changes {
   truncated?: boolean;
 }
 
+/* ---------- Dashboard additions (DASHBOARD_SPEC.md) ---------- */
+
+export type GraphNodeKind = "sequential" | "loop" | "agent" | "tool";
+
+export interface GraphNode {
+  id: string;
+  kind: GraphNodeKind;
+  label?: string;
+  parent: string | null;
+  model?: string | null;
+  order?: number;
+  max_iterations?: number | null;
+  /** Set on the two human gate tools only. */
+  gate?: GateKind;
+}
+
+export interface TeamGraph {
+  source: "live" | "static";
+  root: string;
+  nodes: GraphNode[];
+}
+
+export type AgentRunState = "pending" | "active" | "done" | "waiting" | "failed";
+
+export interface AgentGraphState {
+  state: AgentRunState;
+  calls: number;
+  tokens: TokenPair;
+  cost_usd: number;
+  duration_ms: number | null;
+  rounds: number;
+}
+
+export interface ToolGraphState {
+  calls: number;
+  last_status: string | null;
+  active: boolean;
+  last_args?: string | null;
+  last_result?: string | null;
+  last_ts?: string | null;
+}
+
+export interface GraphState {
+  agents: Record<string, AgentGraphState>;
+  tools: Record<string, ToolGraphState>;
+  active_agent: string | null;
+  active_tool: string | null;
+  /** Round each loop is in, as the gates count them (agent `rounds` also counts resumes). */
+  loops?: Record<string, { round: number; max_rounds: number | null }>;
+}
+
+export interface AgentMessage {
+  /** Null for messages read from the ADK session (older trails), which have no audit seq. */
+  seq: number | null;
+  ts: string;
+  agent: string | null;
+  text: string;
+}
+
 export interface RunDetail extends Omit<RunSummary, "gate"> {
   stages: Stage[];
   gate: Gate | null;
@@ -174,6 +245,13 @@ export interface RunDetail extends Omit<RunSummary, "gate"> {
   stories: StoryVersion[];
   decisions: RunDecision[];
   changes: Changes | null;
+  /** Dashboard fields: absent on an older backend, so every reader handles their absence. */
+  graph_state?: GraphState | null;
+  messages?: AgentMessage[];
+  messages_source?: "trail" | "adk";
+  max_seq?: number | null;
+  /** Set on a replay (`?upto=<seq>`): the seq this detail was computed up to. */
+  upto?: number | null;
 }
 
 /** On the detail endpoint `tests` is the list of run_tests results (SPEC), not the counts. */
@@ -311,6 +389,7 @@ export function normaliseRun(wire: RunDetailWire): RunDetail {
     decisions: wire.decisions ?? [],
     usage: wire.usage ?? { by_agent: [], by_model: [], total: { prompt: 0, output: 0, cost_usd: 0 } },
     changes: wire.changes ?? null,
+    messages: wire.messages ?? [],
     tests: counts,
     tests_results: list,
   };
@@ -345,7 +424,12 @@ export const api = {
   runs: () => request<RunSummary[]>("/api/runs"),
   startRun: (task: string) =>
     request<{ id: string }>("/api/runs", { method: "POST", body: JSON.stringify({ task }) }),
-  run: async (id: string) => normaliseRun(await request<RunDetailWire>(`/api/runs/${enc(id)}`)),
+  /** `upto` replays the run as it stood at that audit seq (DASHBOARD_SPEC "?upto"). */
+  run: async (id: string, upto?: number | null) =>
+    normaliseRun(
+      await request<RunDetailWire>(`/api/runs/${enc(id)}${upto != null ? `?upto=${Math.floor(upto)}` : ""}`),
+    ),
+  graph: () => request<TeamGraph>("/api/graph"),
   answerGate: (id: string, answer: GateAnswer) =>
     request<unknown>(`/api/runs/${enc(id)}/gate`, { method: "POST", body: JSON.stringify(answer) }),
   stories: () => request<StoryRow[]>("/api/stories"),

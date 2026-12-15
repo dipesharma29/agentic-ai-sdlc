@@ -18,7 +18,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
-from . import feedback_view, runs
+from . import feedback_view, runs, topology
 from .adk_client import AdkClient, AdkError
 
 IMAGE_WEB_DIR = Path("/opt/console-web")
@@ -62,6 +62,8 @@ class Console:
         self.lock = threading.RLock()  # re-entrant: tests drive a run inside answer()
         self.driving: dict[str, dict] = {}
         self.answered: set[str] = set()
+        # An older trail's messages from ADK, for its replay: (trail length, messages).
+        self.adk_messages: dict[str, tuple[int, list[dict]]] = {}
 
     # ------------------------------------------------------------ helpers
 
@@ -163,12 +165,62 @@ class Console:
             out.append(self.summarise(run_id, records, gate, session))
         return sorted(out, key=lambda r: str(r.get("started_at") or ""), reverse=True)
 
-    def run_detail(self, run_id: str) -> dict:
+    def run_detail(self, run_id: str, upto: int | None = None) -> dict:
         records = self.records(run_id)
+        if upto is not None:
+            return self.replay(run_id, records, upto)
         gate, session = self.gate_for(run_id, records, adk_ok=True)
         if not records and session is None and run_id not in self.driving:
             raise HTTPException(404, f"No run {run_id}: no audit trail and no ADK session")
-        return self.summarise(run_id, records, gate, session, full=True)
+        out = self.summarise(run_id, records, gate, session, full=True)
+        # A trail written before model_call records carried text: ADK's session has the
+        # replies. Not while driving: gate_for did not fetch the session, and a run driven now
+        # writes the current trail format, so a poll never fetches a whole session for it.
+        if records and not runs.has_message_text(records) and session is not None:
+            out["messages"] = runs.session_messages(session)
+            out["messages_source"] = "adk"
+        return out
+
+    def older_trail_messages(self, run_id: str, records: list[dict]) -> list[dict] | None:
+        """ADK's messages for a trail without reply text, cached per trail length (a replay
+        asks once per step); None when ADK does not have them."""
+        cached = self.adk_messages.get(run_id)
+        if cached and cached[0] == len(records):
+            return cached[1]
+        session = self.session_or_none(run_id)
+        if session is None:
+            return None
+        found = runs.session_messages(session)
+        self.adk_messages[run_id] = (len(records), found)
+        return found
+
+    def session_or_none(self, run_id: str) -> dict | None:
+        try:
+            found = self.client.find_session(run_id)
+        except AdkError:
+            return None
+        return found[1] if found else None
+
+    def replay(self, run_id: str, records: list[dict], upto: int) -> dict:
+        """The run as it stood at seq <= upto (1..max_seq; a larger value is the whole trail),
+        from the trail: no driving state, and no gate to answer (a gate the trail shows
+        waiting still sets the status). The one ADK lookup is for an older trail without
+        reply text: its messages come from the ADK session, those sent by then."""
+        if not records:
+            raise HTTPException(404, f"No run {run_id}: no audit trail to replay")
+        last = runs.max_seq(records)
+        upto = min(upto, last)
+        part = runs.upto(records, upto)
+        now = part[-1].get("ts") if part else None
+        live = {"gate": runs.gate_from_trail(part), "driving": False, "now": now}
+        out = runs.detail(run_id, part, self.prices(), live)
+        out.update(gate=None, last_error=None, max_seq=last, upto=upto)
+        if not runs.has_message_text(records):
+            found = self.older_trail_messages(run_id, records)
+            if found is not None:
+                out["messages"] = runs.messages_until(found, now)
+                out["messages_source"] = "adk"
+        return out
 
     def all_trails(self) -> dict[str, list[dict]]:
         return {run_id: runs.load_trail(path) for run_id, path in self.trails().items()}
@@ -227,6 +279,7 @@ def create_app(client: AdkClient | None = None, audit_dir: str | os.PathLike | N
     app = FastAPI(title="AI DLC console", docs_url="/api/docs", openapi_url="/api/openapi.json",
                   redoc_url=None)
     app.state.console = console
+    app.state.graph = topology.graph  # GET /api/graph; tests put a fake here
 
     @app.get("/api/health")
     def health() -> dict:
@@ -250,8 +303,20 @@ def create_app(client: AdkClient | None = None, audit_dir: str | os.PathLike | N
         return {"id": console.start(task.strip())}
 
     @app.get("/api/runs/{run_id}")
-    def run_detail(run_id: str) -> dict:
-        return console.run_detail(run_id)
+    def run_detail(run_id: str, upto: str | None = Query(None)) -> dict:  # noqa: B008
+        seq = None
+        if upto is not None:
+            try:
+                seq = int(upto)
+            except ValueError:
+                seq = -1
+            if seq < 1:
+                raise HTTPException(422, "upto must be a whole number of 1 or more (a seq in the trail)")
+        return console.run_detail(run_id, seq)
+
+    @app.get("/api/graph")
+    def team_graph() -> dict:
+        return app.state.graph()
 
     @app.post("/api/runs/{run_id}/gate", status_code=202)
     def answer_gate(run_id: str, body: dict = Body(...)) -> dict:  # noqa: B008

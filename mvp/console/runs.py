@@ -29,6 +29,7 @@ def _load(name: str, path: Path):
 
 
 gate_logic = _load("console_gate_logic", MVP / "dev_team" / "gate_logic.py")
+audit_log = _load("console_audit_log", MVP / "dev_team" / "audit_log.py")
 run_report = _load("console_run_report", MVP / "run_report.py")
 
 # The fixed pipeline, in order. Gates are human steps, not agents.
@@ -45,10 +46,14 @@ STAGES = (
 LEAF_AGENTS = ("orchestrator", "code_analysis", "architecture", "coding", "testing", "code_review")
 # Workflow agents that wrap the others; their start and end say nothing a person needs.
 CONTAINER_AGENTS = ("dev_team", "define_story", "build_and_verify")
+# The loop each looping agent runs in (topology.STATIC_GRAPH's parents).
+AGENT_LOOP = {"code_analysis": "define_story", "coding": "build_and_verify",
+              "testing": "build_and_verify", "code_review": "build_and_verify"}
 GATE_TOOLS = {"submit_story": "story", "commit_and_open_pr": "pr"}
 CONFIRMATION = "adk_request_confirmation"
 TERMINAL = ("pr_opened", "committed", "stopped", "failed", "finished")
 DETAIL_CHARS = 300
+GRAPH_DETAIL_CHARS = 600
 
 count = run_report._count  # an int token count, or 0 for a masked or missing one
 MAX_BUILD_ROUNDS = gate_logic.MAX_REVIEW_ROUNDS
@@ -385,9 +390,11 @@ def changes(records: list[dict]) -> dict | None:
 
 
 def usage(records: list[dict], prices: dict) -> dict:
-    """Tokens and estimated cost per agent, per model and in total. Masked counts are 0."""
+    """Tokens and estimated cost per agent, per model and in total, and "series": the
+    running totals after each model call, for the dashboard's line. Masked counts are 0."""
     by_agent: dict[str, dict] = {}
     by_model: dict[str, dict] = {}
+    series: list[dict] = []
     for r in records:
         if r["event"] == "agent_end" and r.get("agent") not in CONTAINER_AGENTS:
             a = by_agent.setdefault(r.get("agent") or "?", _agent_row(r.get("agent")))
@@ -412,6 +419,12 @@ def usage(records: list[dict], prices: dict) -> dict:
         m["output"] += output
         m["cost_usd"] += spent
         m["calls"] += 1
+        last = series[-1] if series else {"prompt": 0, "output": 0, "cost_usd": 0.0}
+        series.append({"seq": r.get("seq"), "ts": r.get("ts"), "agent": r.get("agent"),
+                       "prompt": last["prompt"] + prompt, "output": last["output"] + output,
+                       "cost_usd": last["cost_usd"] + spent})
+    for point in series:
+        point["cost_usd"] = round(point["cost_usd"], 6)
     agents = [by_agent[name] for name in LEAF_AGENTS if name in by_agent]
     agents += [row for name, row in by_agent.items() if name not in LEAF_AGENTS]
     for row in [*agents, *by_model.values()]:
@@ -420,7 +433,7 @@ def usage(records: list[dict], prices: dict) -> dict:
              "cost_usd": round(sum(a["cost_usd"] for a in agents), 6)}
     return {"by_agent": agents,
             "by_model": sorted(by_model.values(), key=lambda m: -m["cost_usd"]),
-            "total": total}
+            "total": total, "series": series}
 
 
 def _agent_row(agent) -> dict:
@@ -434,13 +447,15 @@ def _agent_row(agent) -> dict:
 def trail_gate(records: list[dict]) -> str | None:
     """Which gate the trail itself shows waiting ("story", "pr" or None), for when ADK
     cannot be asked: a story version with no verdict yet, or a PR call that asked for
-    confirmation and got no answer, with nothing run since."""
+    confirmation and got no answer, with nothing run since (no run started after it)."""
     last = _last_run(records)
     if any(r["event"] in ("run_error",) for r in last):
         return None
     for r in reversed(records):
         event = r["event"]
-        if event == "human_decision":
+        if event in ("human_decision", "run_start"):
+            # A run_start after the gate's pending result: the answer was sent and the run
+            # resumed (a gate answer starts a run), or a new task began.
             return None
         if event == "tool_result" and r.get("tool") == "submit_story":
             return "story" if str(r.get("status")) == "pending" else None
@@ -519,7 +534,8 @@ def gate_from_trail(records: list[dict]) -> dict | None:
 
 
 def with_rounds(gate: dict | None, records: list[dict]) -> dict | None:
-    """The gate with the round it is in: "round", "max_rounds" and "can_send_back".
+    """The gate with the round it is in: "round", "max_rounds" and "can_send_back", and for
+    the story gate "version", the story version waiting in the current task.
 
     The PR gate counts build rounds, the story gate story rounds. can_send_back is False in
     the last round: a send-back there has no round to go to (no Coding round for the PR, no
@@ -527,12 +543,17 @@ def with_rounds(gate: dict | None, records: list[dict]) -> dict | None:
     unknown round (no trail) is None and allows a send-back."""
     if not gate:
         return gate
+    extra = {}
     if gate.get("kind") == "story":
         rounds, cap = story_round(records) or None, MAX_STORY_ROUNDS
+        # A send-back is revised in the same Code Analysis turn, so version 2 can wait in
+        # round 1: the card says both ("version 2, round 1 of 2").
+        starts = [i for i, r in enumerate(records) if _is_new_task(r)]
+        extra["version"] = len(stories(records[starts[-1] if starts else 0:])) or None
     else:
         rounds, cap = build_round(records) or None, MAX_BUILD_ROUNDS
     return {**gate, "round": rounds, "max_rounds": cap,
-            "can_send_back": gate_logic.rounds_left(rounds, cap)}
+            "can_send_back": gate_logic.rounds_left(rounds, cap), **extra}
 
 
 ACTIONS = ("approve", "edit", "send_back", "reject")
@@ -609,8 +630,8 @@ def status(records: list[dict], gate: dict | None = None, driving: bool = False)
     return "finished"
 
 
-def current_agent(records: list[dict]) -> str | None:
-    """The pipeline agent that started last and has not ended, else the last one started."""
+def _open_agents(records: list[dict]) -> tuple[list[str], str | None]:
+    """(pipeline agents started and not yet ended, oldest first; the last one started)."""
     open_agents: list[str] = []
     last = None
     for r in records:
@@ -622,6 +643,12 @@ def current_agent(records: list[dict]) -> str | None:
             last = agent
         elif r["event"] in ("agent_end", "agent_error") and agent in open_agents:
             open_agents.remove(agent)
+    return open_agents, last
+
+
+def current_agent(records: list[dict]) -> str | None:
+    """The pipeline agent that started last and has not ended, else the last one started."""
+    open_agents, last = _open_agents(records)
     return open_agents[-1] if open_agents else last
 
 
@@ -739,7 +766,172 @@ def timeline(records: list[dict]) -> list[dict]:
     return rows
 
 
-# ---------------------------------------------------------------- summaries
+# ---------------------------------------------------------------- dashboard
+
+
+def max_seq(records: list[dict]) -> int:
+    """The highest seq in the trail, 0 for none."""
+    return max((r["seq"] for r in records if isinstance(r.get("seq"), int)), default=0)
+
+
+def upto(records: list[dict], seq: int) -> list[dict]:
+    """The records with seq <= seq: the trail as it stood at that point, for a replay."""
+    return [r for r in records if isinstance(r.get("seq"), int) and r["seq"] <= seq]
+
+
+def messages(records: list[dict]) -> list[dict]:
+    """The agents' text replies in order: the text that model_call records carry."""
+    return [{"seq": r.get("seq"), "ts": r.get("ts"), "agent": r.get("agent"), "text": r["text"]}
+            for r in records
+            if r["event"] == "model_call" and isinstance(r.get("text"), str) and r["text"].strip()]
+
+
+def has_message_text(records: list[dict]) -> bool:
+    """True for a trail written since model_call records carried the reply's text: its first
+    run_start has trail_format 2 or more (audit_log.TRAIL_FORMAT), or, for a trail written
+    before that marker, any model_call has text. A new trail is known as new from its first
+    record, before any reply with text: the Orchestrator's first replies are often function
+    calls only."""
+    first = next((r for r in records if r["event"] == "run_start"), None)
+    fmt = (first or {}).get("trail_format")
+    if isinstance(fmt, int) and not isinstance(fmt, bool) and fmt >= 2:
+        return True
+    return any(r["event"] == "model_call" and "text" in r for r in records)
+
+
+def session_messages(session: dict) -> list[dict]:
+    """The agents' text replies from an ADK session's events, for a trail written before
+    model_call records carried text. Thoughts and the user's own messages are left out.
+    Each text is masked and cut as the trail's own text is (audit_log.reply_text's rules),
+    so the two sources show the same thing."""
+    out = []
+    for event in session.get("events") or []:
+        author = event.get("author")
+        if not author or author == "user":
+            continue
+        parts = (event.get("content") or {}).get("parts") or []
+        text = "\n".join(str(p["text"]) for p in parts
+                         if isinstance(p, dict) and p.get("text") and not p.get("thought")).strip()
+        text = audit_log.mask(text)
+        if len(text) > audit_log.MAX_REPLY:
+            text = text[:audit_log.MAX_REPLY - 1] + "…"
+        if not text:
+            continue
+        stamp = event.get("timestamp")
+        ts = (datetime.fromtimestamp(stamp, UTC).isoformat(timespec="milliseconds")
+              if isinstance(stamp, (int, float)) else None)
+        out.append({"seq": None, "ts": ts, "agent": author, "text": text})
+    return out
+
+
+def messages_until(found: list[dict], ts) -> list[dict]:
+    """The messages sent at or before ts, for a replay of messages with no seq (from ADK).
+    A message with no time is kept only when ts is None."""
+    cut = _parse_ts(ts)
+    if cut is None:
+        return list(found)
+    out = []
+    for m in found:
+        at = _parse_ts(m.get("ts"))
+        if at is not None and at <= cut:
+            out.append(m)
+    return out
+
+
+def _gate_agent(records: list[dict], kind: str) -> str:
+    """The agent that called the gate tool of this kind last."""
+    for r in reversed(records):
+        if r["event"] == "tool_call" and GATE_TOOLS.get(r.get("tool")) == kind and r.get("agent"):
+            return r["agent"]
+    return "code_analysis" if kind == "story" else "code_review"
+
+
+def _tools_state(records: list[dict]) -> tuple[dict, str | None]:
+    """({"<agent>/<tool>": calls and last call}, the active tool in the current run)."""
+    tools: dict[str, dict] = {}
+    pending: list[str] = []
+    current_run_starts = len(records) - len(_last_run(records))
+    for i, r in enumerate(records):
+        if r["event"] not in ("tool_call", "tool_result", "tool_error"):
+            continue
+        key = f"{r.get('agent') or '?'}/{r.get('tool') or '?'}"
+        row = tools.setdefault(key, {"calls": 0, "last_status": None, "active": False,
+                                     "last_args": "", "last_result": "", "last_ts": None})
+        row["last_ts"] = r.get("ts")
+        if r["event"] == "tool_call":
+            row["calls"] += 1
+            row["last_args"] = _short(_args(r), GRAPH_DETAIL_CHARS)
+            row["last_status"] = "running"
+            if i >= current_run_starts:
+                pending.append(key)
+            continue
+        if r["event"] == "tool_error":
+            row["last_status"] = "error"
+            row["last_result"] = _short(r.get("error", ""), GRAPH_DETAIL_CHARS)
+        else:
+            result = _result(r)
+            row["last_status"] = r.get("status") or result.get("status") or ("error" if "error" in result
+                                                                             else "success")
+            row["last_result"] = _short(result, GRAPH_DETAIL_CHARS)
+        if key in pending:  # the latest call of this tool has its result
+            del pending[len(pending) - 1 - pending[::-1].index(key)]
+    return tools, (pending[-1] if pending else None)
+
+
+def graph_state(records: list[dict], run_status: str, gate: dict | None = None,
+                prices: dict | None = None) -> dict:
+    """What the dashboard's node graph lights up: each agent's state, calls, tokens, cost,
+    time, rounds and turns; each tool's calls and last call; the active agent and tool.
+
+    The active agent is the latest agent_start of the current run with no agent_end, the
+    active tool the latest tool_call of the current run with no tool_result after it; both
+    only while the run is running. The waiting agent is the one whose gate tool is pending.
+    "loops" gives the round each loop is in, as the gates count them. An agent inside a
+    loop has that loop's round as its "rounds", so the drawer and the loop frame agree;
+    "turns" counts every start, a turn resumed after a gate included. An agent outside the
+    loops has rounds == turns.
+    """
+    running = run_status == "running"
+    open_agents, _ = _open_agents(_last_run(records))
+    active_agent = open_agents[-1] if running and open_agents else None
+    tools, active_tool = _tools_state(records)
+    build, story = _current_rounds(records)
+    if not running:
+        active_tool = None
+    if active_tool:
+        tools[active_tool]["active"] = True
+    kind = (gate or {}).get("kind") or (run_status.removeprefix("waiting_")
+                                        if run_status.startswith("waiting_") else None)
+    waiting = _gate_agent(records, kind) if kind else None
+    spent = {row["agent"]: row for row in usage(records, prices or {})["by_agent"]}
+    started, errored = defaultdict(int), set()
+    for r in records:
+        if r["event"] == "agent_start":
+            started[r.get("agent")] += 1
+        elif r["event"] == "agent_error":
+            errored.add(r.get("agent"))
+    names = [*LEAF_AGENTS, *(a for a in started if a and a not in LEAF_AGENTS and a not in CONTAINER_AGENTS)]
+    agents = {}
+    for name in names:
+        if name in errored and run_status == "failed":
+            state = "failed"
+        elif name == waiting:
+            state = "waiting"
+        elif name == active_agent:
+            state = "active"
+        else:
+            state = "done" if started[name] else "pending"
+        row = spent.get(name) or _agent_row(name)
+        loop = AGENT_LOOP.get(name)
+        agents[name] = {"state": state, "calls": row["calls"],
+                        "tokens": {"prompt": row["prompt"], "output": row["output"]},
+                        "cost_usd": row["cost_usd"], "duration_ms": row["duration_ms"],
+                        "rounds": ({"define_story": story, "build_and_verify": build}[loop]
+                                   if loop and started[name] else started[name]),
+                        "turns": started[name]}
+    return {"agents": agents, "tools": tools, "active_agent": active_agent, "active_tool": active_tool,
+            "loops": {"define_story": {"round": story, "max_rounds": MAX_STORY_ROUNDS},
+                      "build_and_verify": {"round": build, "max_rounds": MAX_BUILD_ROUNDS}}}
 
 
 def summary(run_id: str, records: list[dict], prices: dict, live: dict | None = None) -> dict:
@@ -751,7 +943,9 @@ def summary(run_id: str, records: list[dict], prices: dict, live: dict | None = 
         prices: prices.json.
         live: what the trail cannot know: "gate" (the open gate, from ADK or from the trail
             when ADK cannot be asked), "driving" (True while the console drives the run),
-            "task" and "started_at" (used when the trail has none yet).
+            "task" and "started_at" (used when the trail has none yet), and "now" (the
+            clock a running run's duration is measured to; a replay passes its last record's
+            time).
     """
     live = live or {}
     gate = live.get("gate")
@@ -765,7 +959,8 @@ def summary(run_id: str, records: list[dict], prices: dict, live: dict | None = 
         "status": run_status,
         "started_at": started,
         "ended_at": ended,
-        "duration_ms": _ms_between(started, ended or datetime.now(UTC).isoformat()) if started else None,
+        "duration_ms": (_ms_between(started, ended or live.get("now") or datetime.now(UTC).isoformat())
+                        if started else None),
         "tokens": {"prompt": spent["prompt"], "output": spent["output"]},
         "cost_usd": spent["cost_usd"],
         "pr_url": pr_info(records)["pr_url"],
@@ -776,8 +971,10 @@ def summary(run_id: str, records: list[dict], prices: dict, live: dict | None = 
 
 
 def detail(run_id: str, records: list[dict], prices: dict, live: dict | None = None) -> dict:
-    """Everything the run page shows: the summary, with "tests" as every run_tests result
-    (SPEC.md) and the summary's counts kept as "tests_summary"."""
+    """Everything the run page and the dashboard show: the summary, with "tests" as every
+    run_tests result (SPEC.md) and the summary's counts kept as "tests_summary", plus the
+    graph state, the agents' messages and the highest seq (DASHBOARD_SPEC.md)."""
+    live = live or {}
     out = summary(run_id, records, prices, live)
     pr = pr_info(records)
     out["tests_summary"] = out["tests"]
@@ -791,6 +988,10 @@ def detail(run_id: str, records: list[dict], prices: dict, live: dict | None = N
         "stories": stories(records),
         "decisions": decisions(records),
         "changes": changes(records),
+        "graph_state": graph_state(records, out["status"], live.get("gate"), prices),
+        "messages": messages(records),
+        "messages_source": "trail",
+        "max_seq": max_seq(records),
     })
     return out
 
