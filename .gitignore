@@ -29,3 +29,4 @@ mvp/sample_site/services.html
 # Console frontend (npm)
 mvp/console/web/node_modules/
 mvp/console/web/dist/
+mvp/console/web/tsconfig.tsbuildinfo

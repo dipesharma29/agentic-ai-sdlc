@@ -117,7 +117,8 @@ class Api(unittest.TestCase):
         rows = self.client.get("/api/runs").json()
         self.assertEqual({r["id"]: r["status"] for r in rows}, {
             "s-demo0001": "pr_opened", "s-demo0002": "waiting_story",
-            "s-demo0003": "waiting_pr", "s-demo0004": "failed"})
+            "s-demo0003": "waiting_pr", "s-demo0004": "failed", "s-demo0005": "waiting_pr",
+            "s-demo0006": "waiting_design"})
         starts = [r["started_at"] for r in rows]
         self.assertEqual(starts, sorted(starts, reverse=True))
         for key in ("task", "tokens", "cost_usd", "pr_url", "current_agent", "tests", "gate", "duration_ms"):
@@ -126,7 +127,7 @@ class Api(unittest.TestCase):
     def test_runs_still_list_when_adk_is_down(self):
         self.adk.up = False
         rows = self.client.get("/api/runs").json()
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 6)
         self.assertEqual(self.client.get("/api/runs/s-demo0002").json()["status"], "waiting_story")
 
     def test_adk_is_the_truth_about_a_gate_when_it_knows_the_session(self):
@@ -147,7 +148,7 @@ class Api(unittest.TestCase):
         self.assertGreaterEqual(len(stories), 5)
         self.assertIn("verdict", stories[0])
         feedback = self.client.get("/api/feedback").json()
-        self.assertEqual(len(feedback), 7)
+        self.assertEqual(len(feedback), len(demo_data.decisions(datetime.now(UTC))))
         # Links go to the session the decision's invocation belongs to, never to run_id.
         by_run = {r["run_id"]: r for r in feedback}
         self.assertEqual(by_run["e-4f51"]["session_id"], "s-demo0003")
@@ -157,7 +158,7 @@ class Api(unittest.TestCase):
         self.assertTrue(all(r["stage"] == "pr" for r in self.client.get("/api/feedback?gate=pr").json()))
         self.assertEqual(self.client.get("/api/feedback?gate=nope").status_code, 422)
         usage = self.client.get("/api/usage").json()
-        self.assertEqual(usage["total"]["runs"], 4)
+        self.assertEqual(usage["total"]["runs"], 6)
         self.assertEqual(self.client.get("/api/prices").json()["as_of"], "2026-12")
 
     def test_unknown_api_paths_are_json_404(self):
@@ -298,6 +299,53 @@ class Api(unittest.TestCase):
         edit = self.client.post("/api/runs/s-demo0002/gate",
                                 json={"action": "edit", "edited_story": "As a vet, I want X"})
         self.assertEqual(edit.status_code, 202)
+
+    def open_v2_gate(self, run_id, tool, oargs, payload, call_id):
+        event = confirmation_event(call_id, tool, oargs)
+        event["content"]["parts"][0]["functionCall"]["args"]["toolConfirmation"]["payload"] = payload
+        self.adk.sessions[("console", run_id)] = {"id": run_id, "events": [
+            {"author": "user", "content": {"parts": [{"text": "task"}]}}, event]}
+
+    def test_stories_gate_decisions_reach_adk_through_answer(self):
+        stories = [{"id": "S1", "title": "One", "user_story": "As a vet", "acceptance_criteria": ["a"],
+                    "out_of_scope": "", "technical_notes": "", "locked": True},
+                   {"id": "S2", "title": "Two", "user_story": "As a vet", "acceptance_criteria": ["b"],
+                    "out_of_scope": "", "technical_notes": "x", "locked": False}]
+        self.open_v2_gate("s-demo0005", "submit_stories", {"stories": stories[1:]},
+                          {"feature_summary": "F", "stories": stories, "plain_language_warnings": []}, "v2-1")
+        gate = self.client.get("/api/runs/s-demo0005").json()["gate"]
+        self.assertEqual((gate["kind"], [s["id"] for s in gate["story"]["stories"]]), ("story", ["S1", "S2"]))
+        wrong = self.client.post("/api/runs/s-demo0005/answer", json={"action": "send_back", "comment": "x"})
+        self.assertEqual(wrong.status_code, 422)
+        missing = self.client.post("/api/runs/s-demo0005/answer", json={"action": "decide", "decisions": []})
+        self.assertEqual(missing.status_code, 422)
+        self.assertIn("decisions", missing.json()["detail"])
+        body = {"action": "decide", "comment": "", "decisions": [{"id": "S2", "decision": "drop"}]}
+        ok = self.client.post("/api/runs/s-demo0005/answer", json=body)
+        self.assertEqual(ok.status_code, 202, ok.text)
+        self.assertEqual(self.adk.runs[-1][2][0]["functionResponse"]["response"], {"confirmed": True, "payload": {
+            "decisions": [{"id": "S2", "decision": "drop", "comment": "", "edited": ""}], "comment": ""}})
+
+    def test_architecture_gate_answers_reach_adk(self):
+        payload = {"design_impact": True, "summary": "ADR 4", "files": ["docs/adr/0004.md"], "docs_diff": "+x"}
+        self.open_v2_gate("s-demo0006", "submit_architecture", {"design_impact": True, "summary": "ADR 4"},
+                          payload, "arch-1")
+        run = self.client.get("/api/runs/s-demo0006").json()
+        self.assertEqual((run["status"], run["gate"]["architecture"], run["gate"]["round"]),
+                         ("waiting_design", payload, 1))
+        listed = {r["id"]: r for r in self.client.get("/api/runs").json()}
+        self.assertEqual(listed["s-demo0006"]["status"], "waiting_design")
+        self.assertEqual(self.client.post("/api/runs/s-demo0006/answer", json={"action": "decide"}).status_code, 422)
+        self.assertEqual(self.client.post("/api/runs/s-demo0006/answer", json={"action": "send_back"}).status_code,
+                         422)
+        back = self.client.post("/api/runs/s-demo0006/answer", json={"action": "send_back", "comment": "Diagram"})
+        self.assertEqual(back.status_code, 202, back.text)
+        self.assertEqual(self.adk.runs[-1][2][0]["functionResponse"]["response"],
+                         {"confirmed": False, "payload": {"comment": "Diagram"}})
+
+    def test_the_feedback_filter_takes_architecture(self):
+        self.assertEqual(self.client.get("/api/feedback?gate=architecture").status_code, 200)
+        self.assertEqual(self.client.get("/api/feedback?gate=nope").status_code, 422)
 
     def test_409_when_no_gate_or_the_gate_changed_or_the_run_is_going(self):
         self.adk.sessions[("console", "s-demo0001")] = {"id": "s-demo0001", "events": []}

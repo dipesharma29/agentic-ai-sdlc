@@ -10,9 +10,10 @@ with nothing installed. The record format is documented in console/SPEC.md.
 import importlib.util
 import json
 import os
+import re
 from collections import defaultdict, deque
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 MVP = Path(__file__).resolve().parents[1]
 DEFAULT_AUDIT_DIR = MVP / "runs"
@@ -38,6 +39,7 @@ STAGES = (
     ("code_analysis", "Code Analysis"),
     ("story_gate", "Story gate"),
     ("architecture", "Architecture"),
+    ("design_gate", "Architecture review (you)"),
     ("coding", "Coding"),
     ("testing", "Testing"),
     ("code_review", "Code Review"),
@@ -45,11 +47,18 @@ STAGES = (
 )
 LEAF_AGENTS = ("orchestrator", "code_analysis", "architecture", "coding", "testing", "code_review")
 # Workflow agents that wrap the others; their start and end say nothing a person needs.
-CONTAINER_AGENTS = ("dev_team", "define_story", "build_and_verify")
+CONTAINER_AGENTS = ("dev_team", "define_story", "define_design", "build_and_verify")
 # The loop each looping agent runs in (topology.STATIC_GRAPH's parents).
-AGENT_LOOP = {"code_analysis": "define_story", "coding": "build_and_verify",
-              "testing": "build_and_verify", "code_review": "build_and_verify"}
-GATE_TOOLS = {"submit_story": "story", "commit_and_open_pr": "pr"}
+AGENT_LOOP = {"code_analysis": "define_story", "architecture": "define_design",
+              "coding": "build_and_verify", "testing": "build_and_verify",
+              "code_review": "build_and_verify"}
+# submit_story is the single-story gate of older trails; they must still show.
+GATE_TOOLS = {"submit_stories": "story", "submit_story": "story",
+              "submit_architecture": "architecture", "commit_and_open_pr": "pr"}
+GATE_STAGE = {"story": "story_gate", "architecture": "design_gate", "pr": "pr_gate"}
+WAITING = {"story": "waiting_story", "architecture": "waiting_design", "pr": "waiting_pr"}
+GATE_AGENT = {"story": "code_analysis", "architecture": "architecture", "pr": "code_review"}
+EDIT_TOOLS = ("edit_file", "create_file", "edit_new_test")
 CONFIRMATION = "adk_request_confirmation"
 TERMINAL = ("pr_opened", "committed", "stopped", "failed", "finished")
 DETAIL_CHARS = 300
@@ -58,6 +67,16 @@ GRAPH_DETAIL_CHARS = 600
 count = run_report._count  # an int token count, or 0 for a masked or missing one
 MAX_BUILD_ROUNDS = gate_logic.MAX_REVIEW_ROUNDS
 MAX_STORY_ROUNDS = gate_logic.MAX_STORY_ROUNDS
+MAX_DESIGN_ROUNDS = getattr(gate_logic, "MAX_DESIGN_ROUNDS", 2)
+_items = gate_logic._items
+
+
+def rounds_left(round_, cap: int) -> bool:
+    """Whether a send-back in this round still has a round to go to. An unknown round
+    (None) allows it. The same rule as gate_logic.rounds_left."""
+    if not isinstance(round_, int) or isinstance(round_, bool):
+        return True
+    return round_ < cap
 
 
 def tokens_of(record: dict) -> tuple[int, int]:
@@ -210,45 +229,163 @@ def task(records: list[dict]) -> str:
 # ---------------------------------------------------------------- stories
 
 
-def stories(records: list[dict]) -> list[dict]:
-    """Every story version Code Analysis proposed, with the human's verdict.
+STORY_CHOICES = ("approve", "edit", "send_back", "drop")
+# What a per-story decision may be called in a payload or in human_decision.stories.
+_CHOICE_NAMES = {"approve": "approve", "approved": "approve", "edit": "edit", "edited": "edit",
+                 "approved_edited": "edit", "send_back": "send_back", "sent_back": "send_back",
+                 "changes_requested": "send_back", "drop": "drop", "dropped": "drop",
+                 "reject": "drop", "rejected": "drop"}
 
-    Each submit_story tool_call is a proposed version; the next story-gate human_decision is
-    its verdict. A gated tool is called twice for one proposal (once to ask, once on the
-    answer), so a call that repeats the still-pending version's arguments is the same version.
+
+def _text(value) -> str:
+    if isinstance(value, (list, tuple)):
+        return "\n".join(str(v).strip() for v in value if str(v).strip())
+    return str(value or "").strip()
+
+
+def story_item(raw, index: int) -> dict:
+    """One story of a submit_stories call in the console's shape. A missing id is S<n>."""
+    raw = raw if isinstance(raw, dict) else {}
+    return {"id": str(raw.get("id") or "").strip().upper() or f"S{index + 1}",
+            "title": " ".join(_items(raw.get("title"))),
+            "user_story": " ".join(_items(raw.get("user_story"))),
+            "acceptance_criteria": _items(raw.get("acceptance_criteria")),
+            "out_of_scope": "; ".join(_items(raw.get("out_of_scope"))),
+            "technical_notes": _text(raw.get("technical_notes")),
+            "locked": bool(raw.get("locked"))}
+
+
+def story_items(value, from_args: bool = False) -> list[dict]:
+    """The stories of a submit_stories call, gate payload or pending result (a list, or that
+    list as JSON text). Only story objects count, so a list of ids gives nothing; in a call's
+    arguments (from_args) a plain string is a story's text, as for the dev team. Ids are filled
+    in as the dev team does (gate_logic.normalize_stories): upper case, gaps take the first
+    free S<n>, never a repeat."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(value, list):
+        return []
+    raws = [s if isinstance(s, dict) else {"user_story": str(s)} for s in value
+            if isinstance(s, dict) or from_args]
+    out = [story_item(s, i) for i, s in enumerate(raws)]
+    used = {s["id"] for s, raw in zip(out, raws, strict=True) if str(raw.get("id") or "").strip()}
+    n = 0
+    for s, raw in zip(out, raws, strict=True):
+        if not str(raw.get("id") or "").strip():
+            n += 1
+            while f"S{n}" in used:
+                n += 1
+            s["id"] = f"S{n}"
+            used.add(s["id"])
+    return out
+
+
+def _old_story(args: dict) -> dict:
+    """A submit_story call (the single-story gate) as story S1, with no technical notes."""
+    return story_item({"id": "S1", "user_story": args.get("user_story"),
+                       "acceptance_criteria": args.get("acceptance_criteria"),
+                       "out_of_scope": args.get("out_of_scope")}, 0)
+
+
+def format_stories(feature_summary, stories: list[dict]) -> str:
+    """Every story as one block of text: the feature, then each story under its id."""
+    blocks = [f"FEATURE: {feature_summary}"] if str(feature_summary or "").strip() else []
+    for s in stories:
+        head = f"{s['id']}: {s['title']}" if s.get("title") else s["id"]
+        if s.get("locked"):
+            head += " (approved in an earlier round)"
+        blocks.append(head + "\n" + gate_logic.format_story(s["user_story"], s["acceptance_criteria"],
+                                                            s["out_of_scope"]))
+    return "\n\n".join(blocks)
+
+
+def _id_key(story_id: str):
+    found = re.fullmatch(r"[A-Za-z]*(\d+)", story_id)
+    return (0, int(found.group(1)), story_id) if found else (1, 0, story_id)
+
+
+def _with_locked(stories: list[dict], locked: dict[str, dict]) -> list[dict]:
+    """The stories with those approved earlier put back as approved, missing ones added, as
+    the dev team does when the tool's result does not list them."""
+    if not locked:
+        return stories
+    out = [{**locked[s["id"]], "locked": True} if s["id"] in locked else s for s in stories]
+    out += [{**s, "locked": True} for sid, s in locked.items() if sid not in {o["id"] for o in out}]
+    return sorted(out, key=lambda s: _id_key(s["id"]))
+
+
+def _proposal(args: dict, result: dict, locked: dict[str, dict]) -> dict:
+    """What one opening of the stories gate showed: from the tool's result when it lists the
+    stories as objects (with their locks), else from the call's arguments. Older pending
+    results list only the ids, so they fall back to the arguments."""
+    from_result = story_items(result.get("stories"))
+    stories = from_result or _with_locked(story_items(args.get("stories"), from_args=True), locked)
+    warnings = result.get("plain_language_warnings")
+    return {"feature_summary": _text(result.get("feature_summary") or args.get("feature_summary")),
+            "stories": stories,
+            "plain_language_warnings": [str(w) for w in warnings] if isinstance(warnings, list) else []}
+
+
+def _choices(record: dict) -> dict[str, dict]:
+    """{story id: {decision, comment, edited}} of a stories-gate answer: payload.decisions,
+    with human_decision.stories (the audit's copy) filling in."""
+    found: dict[str, dict] = {}
+    rows = [*(_payload(record).get("decisions") or []), *(record.get("stories") or [])]
+    for d in rows:
+        if not isinstance(d, dict) or not str(d.get("id") or "").strip():
+            continue
+        entry = found.setdefault(str(d["id"]).strip(), {"decision": "approve", "comment": "", "edited": ""})
+        if str(d.get("decision") or "").strip():
+            # As the dev team does: an unknown decision word is a send-back, never an approval.
+            entry["decision"] = _CHOICE_NAMES.get(str(d["decision"]).strip().lower(), "send_back")
+        for key in ("comment", "edited"):
+            if str(d.get(key) or "").strip() and not entry[key]:
+                entry[key] = str(d[key]).strip()
+    return found
+
+
+def stories_outcome(record: dict, stories: list[dict], can_send_back: bool) -> dict:
+    """The console's reading of a stories-gate answer (gate_logic.stories_outcome's rules).
+
+    Returns {"verdict", "stories": [{id, decision, verdict, comment, edited}]}. The verdict
+    is sent_back if any story was sent back with a round left, else rejected if no story
+    was approved (or the whole set was rejected), else approved_edited or approved. A story
+    with no decision is approved; edit with no text is approve; a send-back in the last
+    round is a drop. Per story: approved, approved_edited, sent_back or dropped.
     """
-    versions: list[dict] = []
-    verdicts = _decision_verdicts(records)
-    for r in records:
-        if r["event"] == "tool_call" and r.get("tool") == "submit_story":
-            args = _args(r)
-            fields = {
-                "user_story": " ".join(gate_logic._items(args.get("user_story"))),
-                "acceptance_criteria": gate_logic._items(args.get("acceptance_criteria")),
-                "out_of_scope": "; ".join(gate_logic._items(args.get("out_of_scope"))),
-            }
-            last = versions[-1] if versions else None
-            if last and last["verdict"] == "pending" and all(last[k] == v for k, v in fields.items()):
-                continue
-            versions.append({
-                "version": len(versions) + 1, "proposed_at": r.get("ts"), **fields,
-                "verdict": "pending", "comment": "", "decided_at": None,
-                "final_text": gate_logic.format_story(args.get("user_story"),
-                                                      args.get("acceptance_criteria"),
-                                                      args.get("out_of_scope")),
-            })
-        elif r["event"] == "human_decision" and r.get("gate") == "story":
-            pending = [v for v in versions if v["verdict"] == "pending"]
-            if not pending:
-                continue
-            version = pending[-1]
-            payload = _payload(r)
-            version["verdict"] = verdicts[id(r)]
-            version["comment"] = str(payload.get("comment") or "").strip()
-            version["decided_at"] = r.get("ts")
-            if version["verdict"] == "approved_edited":
-                version["final_text"] = str(payload.get("edited_story")).strip()
-    return versions
+    confirmed = bool(record.get("confirmed"))
+    choices = _choices(record)
+    out = []
+    for s in stories:
+        c = choices.get(s["id"], {"decision": "approve", "comment": "", "edited": ""})
+        decision = "approve" if s.get("locked") else c["decision"]
+        if not confirmed:
+            verdict = "rejected"
+        elif decision == "edit":
+            verdict = "approved_edited" if c["edited"] else "approved"
+        elif decision == "send_back":
+            verdict = "sent_back" if can_send_back else "dropped"
+        elif decision == "drop":
+            verdict = "dropped"
+        else:
+            verdict = "approved"
+        out.append({"id": s["id"], "decision": decision, "verdict": verdict, "locked": bool(s.get("locked")),
+                    "comment": c["comment"], "edited": c["edited"] if verdict == "approved_edited" else ""})
+    verdicts = {o["verdict"] for o in out}
+    if not confirmed:
+        overall = "rejected"
+    elif "sent_back" in verdicts:
+        overall = "sent_back"
+    elif not out and not choices:
+        overall = "approved"  # a plain confirmation of a gate whose stories are unknown
+    elif not verdicts & {"approved", "approved_edited"}:
+        overall = "rejected"
+    else:
+        overall = "approved_edited" if "approved_edited" in verdicts else "approved"
+    return {"verdict": overall, "stories": out}
 
 
 def _is_new_task(record: dict) -> bool:
@@ -256,36 +393,45 @@ def _is_new_task(record: dict) -> bool:
     return record["event"] == "run_start" and bool(str(record.get("task") or "").strip())
 
 
-def _rounds(records: list[dict]):
-    """Each record with the (build, story) rounds under way once it is read, in the
-    session's current task (a new task starts both again from 0).
+def _pending(record: dict, tool: str) -> bool:
+    return (record["event"] == "tool_result" and record.get("tool") == tool
+            and str(record.get("status")) == "pending")
 
-    A build round is a Coding turn: Coding runs once per round, and a resumed run never
-    restarts it. A story round is a Code Analysis turn, except the start that resumes the
-    turn paused at the story gate (ADK starts the paused agent again with the answer): the
-    same rule as gates.start_story_round, with a pending submit_story result for its
-    story_asked.
+
+def _rounds(records: list[dict]):
+    """Each record with the (build, story, design) rounds under way once it is read, in the
+    session's current task (a new task starts them all again from 0).
+
+    A build round is a Coding turn. A design round is an opening of the architecture gate
+    (a pending submit_architecture result). A story round is an opening of the stories gate
+    (a pending submit_stories result); for an older trail with the single-story gate
+    (submit_story) it stays what it was: a Code Analysis turn, not counting the turn
+    resumed with the gate's answer.
     """
-    build = story = 0
+    build = turns = opens = design = 0
     asked = False
     for r in records:
         if _is_new_task(r):
-            build = story = 0
+            build = turns = opens = design = 0
             asked = False
         elif r["event"] == "agent_start" and r.get("agent") == "coding":
             build += 1
         elif r["event"] == "agent_start" and r.get("agent") == "code_analysis":
-            story = gate_logic.next_story_round(story, asked)
+            turns = turns if asked and turns else turns + 1
             asked = False
         elif r["event"] == "tool_result" and r.get("tool") == "submit_story":
             asked = str(r.get("status")) == "pending"
-        yield r, build, story
+        elif _pending(r, "submit_stories"):
+            opens += 1
+        elif _pending(r, "submit_architecture"):
+            design += 1
+        yield r, build, opens or turns, design
 
 
-def _current_rounds(records: list[dict]) -> tuple[int, int]:
-    """(build, story) rounds under way after the last record."""
+def _current_rounds(records: list[dict]) -> tuple[int, int, int]:
+    """(build, story, design) rounds under way after the last record."""
     last = deque(_rounds(records), maxlen=1)
-    return (last[0][1], last[0][2]) if last else (0, 0)
+    return tuple(last[0][1:]) if last else (0, 0, 0)
 
 
 def build_round(records: list[dict]) -> int:
@@ -295,43 +441,173 @@ def build_round(records: list[dict]) -> int:
 
 
 def story_round(records: list[dict]) -> int:
-    """The story round under way in the session's current task: how many Code Analysis
-    turns started since the task began, a resumed turn not counted. 0 before the first."""
+    """The story round under way in the session's current task: how many times the stories
+    gate opened (older trails: Code Analysis turns, a resumed turn not counted). 0 before."""
     return _current_rounds(records)[1]
 
 
-def _decision_verdicts(records: list[dict]) -> dict[int, str]:
-    """The console verdict of each human_decision record, by id(record).
+def design_round(records: list[dict]) -> int:
+    """How many times the architecture gate opened in the session's current task."""
+    return _current_rounds(records)[2]
+
+
+def _cap(gate) -> int:
+    return {"story": MAX_STORY_ROUNDS, "architecture": MAX_DESIGN_ROUNDS}.get(gate, MAX_BUILD_ROUNDS)
+
+
+def _decision_outcomes(records: list[dict]) -> dict[int, dict]:
+    """The console's reading of each human_decision record, by id(record): {"verdict"}, plus
+    "stories" (per-story outcomes) for an answer at the stories gate.
 
     A send-back in the last round of its loop (build rounds for the PR gate, story rounds
-    for the story gate) has no round left, so the dev team treats it as a rejection
-    (gate_logic.pr_send_back_outcome, story_send_back_outcome): it is "rejected" here as well.
+    for the story gate, design rounds for the architecture gate) has no round left, so the
+    dev team treats it as a rejection (gate_logic's *_send_back_outcome): "rejected" here.
     """
     out = {}
-    for r, build, story in _rounds(records):
+    shown: list[dict] = []  # the stories the stories gate showed last
+    locked: dict[str, dict] = {}
+    args: dict = {}
+    multi = False  # the story gate of the current task is submit_stories
+    for r, build, story, design in _rounds(records):
+        if _is_new_task(r):
+            shown, locked, multi = [], {}, False
+        if r["event"] == "tool_call" and r.get("tool") in ("submit_stories", "submit_story"):
+            args = _args(r)
+            multi = r.get("tool") == "submit_stories"
+        elif _pending(r, "submit_stories"):
+            shown = _proposal(args, _result(r), locked)["stories"]
         if r["event"] != "human_decision":
             continue
+        gate = r.get("gate")
+        rounds = {"story": story, "architecture": design}.get(gate, build)
+        if gate == "story" and multi:
+            outcome = stories_outcome(r, shown, rounds_left(rounds or None, MAX_STORY_ROUNDS))
+            for s, o in zip(shown, outcome["stories"], strict=True):
+                if o["verdict"] in ("approved", "approved_edited"):
+                    locked[s["id"]] = s
+            out[id(r)] = outcome
+            continue
         v = verdict(r)
-        rounds, cap = (story, MAX_STORY_ROUNDS) if r.get("gate") == "story" else (build, MAX_BUILD_ROUNDS)
-        if v == "sent_back" and not gate_logic.rounds_left(rounds or None, cap):
+        if v == "sent_back" and not rounds_left(rounds or None, _cap(gate)):
             v = "rejected"
-        out[id(r)] = v
+        out[id(r)] = {"verdict": v}
     return out
 
 
+def _decision_verdicts(records: list[dict]) -> dict[int, str]:
+    """The console verdict of each human_decision record, by id(record)."""
+    return {k: v["verdict"] for k, v in _decision_outcomes(records).items()}
+
+
+def _multi_version(number: int, ts, shown: dict) -> dict:
+    """A story version from one opening of the stories gate."""
+    first = shown["stories"][0] if shown["stories"] else story_item({}, 0)
+    return {"version": number, "proposed_at": ts,
+            "user_story": first["user_story"], "acceptance_criteria": first["acceptance_criteria"],
+            "out_of_scope": first["out_of_scope"], "verdict": "pending", "comment": "",
+            "decided_at": None, "final_text": format_stories(shown["feature_summary"], shown["stories"]),
+            "feature_summary": shown["feature_summary"],
+            "stories": [{**s, "decision": None, "verdict": "pending", "comment": "", "edited": ""}
+                        for s in shown["stories"]],
+            "plain_language_warnings": shown["plain_language_warnings"], "multi": True}
+
+
+def _old_version(number: int, ts, args: dict) -> dict:
+    """A story version from a submit_story call (the single-story gate)."""
+    return {"version": number, "proposed_at": ts,
+            "user_story": " ".join(_items(args.get("user_story"))),
+            "acceptance_criteria": _items(args.get("acceptance_criteria")),
+            "out_of_scope": "; ".join(_items(args.get("out_of_scope"))),
+            "verdict": "pending", "comment": "", "decided_at": None,
+            "final_text": gate_logic.format_story(args.get("user_story"), args.get("acceptance_criteria"),
+                                                  args.get("out_of_scope")),
+            "feature_summary": "", "stories": [_old_story(args)], "plain_language_warnings": [],
+            "multi": False}
+
+
+def _decide(version: dict, record: dict, outcome: dict, locked: dict[str, dict]) -> None:
+    """Puts a story-gate answer on its version, and locks the stories it approved."""
+    payload = _payload(record)
+    version["verdict"] = outcome["verdict"]
+    version["comment"] = str(payload.get("comment") or "").strip()
+    version["decided_at"] = record.get("ts")
+    if version["multi"] and "stories" in outcome:
+        for s, o in zip(version["stories"], outcome["stories"], strict=True):
+            s.update(decision=o["decision"], verdict=o["verdict"], comment=o["comment"], edited=o["edited"])
+            if o["verdict"] in ("approved", "approved_edited"):
+                locked[s["id"]] = {k: v for k, v in s.items()
+                                   if k not in ("decision", "verdict", "comment", "edited")}
+    elif version["verdict"] == "approved_edited":
+        version["final_text"] = str(payload.get("edited_story")).strip()
+
+
+def stories(records: list[dict]) -> list[dict]:
+    """Every story version Code Analysis proposed, with the human's verdict.
+
+    Stories gate (submit_stories): each opening (a pending result) is a version with its
+    "stories"; the next story-gate human_decision decides each story. Older trails
+    (submit_story): each call is a version of one story, S1; a gated tool is called twice
+    for one proposal (once to ask, once on the answer), so a call that repeats the
+    still-pending version's arguments is the same version. "user_story",
+    "acceptance_criteria" and "out_of_scope" are the first story's, for older clients.
+    """
+    versions: list[dict] = []
+    outcomes = _decision_outcomes(records)
+    args: dict = {}
+    call_ts = None
+    locked: dict[str, dict] = {}
+    for r in records:
+        if _is_new_task(r):
+            locked = {}
+        if r["event"] == "tool_call" and r.get("tool") == "submit_stories":
+            args, call_ts = _args(r), r.get("ts")
+        elif _pending(r, "submit_stories"):
+            versions.append(_multi_version(len(versions) + 1, call_ts or r.get("ts"),
+                                           _proposal(args, _result(r), locked)))
+        elif r["event"] == "tool_call" and r.get("tool") == "submit_story":
+            version = _old_version(len(versions) + 1, r.get("ts"), _args(r))
+            last = versions[-1] if versions else None
+            same = last and all(last[k] == version[k] for k in ("user_story", "acceptance_criteria",
+                                                                "out_of_scope"))
+            if same and not last["multi"] and last["verdict"] == "pending":
+                continue
+            versions.append(version)
+        elif r["event"] == "human_decision" and r.get("gate") == "story":
+            pending = [v for v in versions if v["verdict"] == "pending"]
+            if pending:
+                _decide(pending[-1], r, outcomes[id(r)], locked)
+    for v in versions:
+        if not v.pop("multi"):
+            s = v["stories"][0]
+            s.update(decision=None, verdict=v["verdict"], comment=v["comment"],
+                     edited=v["final_text"] if v["verdict"] == "approved_edited" else "")
+    return versions
+
+
 def decisions(records: list[dict]) -> list[dict]:
-    """The human decisions of one run, in order."""
-    verdicts = _decision_verdicts(records)
-    return [{"ts": r.get("ts"), "gate": r.get("gate"), "verdict": verdicts[id(r)],
-             "comment": str(_payload(r).get("comment") or "").strip()}
-            for r in records if r["event"] == "human_decision"]
+    """The human decisions of one run, in order. An answer at the stories gate also has
+    "stories": [{id, decision, verdict, comment}]."""
+    outcomes = _decision_outcomes(records)
+    out = []
+    for r in records:
+        if r["event"] != "human_decision":
+            continue
+        o = outcomes[id(r)]
+        row = {"ts": r.get("ts"), "gate": r.get("gate"), "verdict": o["verdict"],
+               "comment": str(_payload(r).get("comment") or "").strip()}
+        if "stories" in o:
+            row["stories"] = [{k: s[k] for k in ("id", "decision", "verdict", "comment")}
+                              for s in o["stories"]]
+        out.append(row)
+    return out
 
 
 # ---------------------------------------------------------------- tests, PR, changes
 
 
 def tests(records: list[dict]) -> list[dict]:
-    """Every run_tests result, with per-test counts and failures when the repo reports them."""
+    """Every run_tests result, with per-test counts and failures when the repo reports them,
+    and "cases" ([{test, outcome}]) when it reports each test case."""
     out = []
     for r in records:
         if r["event"] != "tool_result" or r.get("tool") != "run_tests":
@@ -339,7 +615,7 @@ def tests(records: list[dict]) -> list[dict]:
         result = _result(r)
         counts = result.get("tests") if isinstance(result.get("tests"), dict) else {}
         failures = counts.get("failures") if isinstance(counts.get("failures"), list) else []
-        out.append({
+        row = {
             "ts": r.get("ts"), "agent": r.get("agent"),
             "status": result.get("status") or r.get("status"),
             "total": counts.get("total"), "passed": counts.get("passed"),
@@ -347,8 +623,44 @@ def tests(records: list[dict]) -> list[dict]:
             "failures": [{"test": str(f.get("test", "")), "message": str(f.get("message", ""))}
                          for f in failures if isinstance(f, dict)],
             "duration_ms": r.get("duration_ms"),
-        })
+        }
+        if isinstance(counts.get("cases"), list):
+            row["cases"] = [{"test": str(c.get("test", "")), "outcome": str(c.get("outcome", ""))}
+                            for c in counts["cases"] if isinstance(c, dict)]
+        out.append(row)
     return out
+
+
+def _current_task(records: list[dict]) -> list[dict]:
+    """The records from the last run_start that started a task."""
+    starts = [i for i, r in enumerate(records) if _is_new_task(r)]
+    return records[starts[-1]:] if starts else records
+
+
+def _is_test_path(path: str) -> bool:
+    return any(part.lower().startswith("test") for part in PurePosixPath(path.replace("\\", "/")).parts)
+
+
+def pr_tests(records: list[dict]) -> dict:
+    """The PR gate's "tests" block for the current task: "latest" (the last run_tests result,
+    as tests() gives it, or None), "fresh" (no edit_file, create_file or edit_new_test call
+    after it) and "new_test_files" (files create_file made whose path has a test part)."""
+    current = _current_task(records)
+    ran = [i for i, r in enumerate(current) if r["event"] == "tool_result" and r.get("tool") == "run_tests"]
+    latest = tests(current[ran[-1]:ran[-1] + 1])[0] if ran else None
+    fresh = bool(ran) and not any(r["event"] == "tool_call" and r.get("tool") in EDIT_TOOLS
+                                  for r in current[ran[-1] + 1:])
+    created, asked = [], ""
+    for r in current:
+        if r.get("tool") != "create_file":
+            continue
+        if r["event"] == "tool_call":
+            asked = str(_args(r).get("path") or "")
+        elif r["event"] == "tool_result" and str(r.get("status")) == "success":
+            path = str(_result(r).get("path") or asked)
+            if path and _is_test_path(path) and path not in created:
+                created.append(path)
+    return {"latest": latest, "fresh": fresh, "new_test_files": created}
 
 
 def tests_summary(runs: list[dict]) -> dict | None:
@@ -445,8 +757,8 @@ def _agent_row(agent) -> dict:
 
 
 def trail_gate(records: list[dict]) -> str | None:
-    """Which gate the trail itself shows waiting ("story", "pr" or None), for when ADK
-    cannot be asked: a story version with no verdict yet, or a PR call that asked for
+    """Which gate the trail itself shows waiting ("story", "architecture", "pr" or None),
+    for when ADK cannot be asked: a gate tool's pending result, or a PR call that asked for
     confirmation and got no answer, with nothing run since (no run started after it)."""
     last = _last_run(records)
     if any(r["event"] in ("run_error",) for r in last):
@@ -457,12 +769,13 @@ def trail_gate(records: list[dict]) -> str | None:
             # A run_start after the gate's pending result: the answer was sent and the run
             # resumed (a gate answer starts a run), or a new task began.
             return None
-        if event == "tool_result" and r.get("tool") == "submit_story":
-            return "story" if str(r.get("status")) == "pending" else None
-        if event == "tool_result" and r.get("tool") == "commit_and_open_pr":
+        kind = GATE_TOOLS.get(r.get("tool"))
+        if event == "tool_result" and kind in ("story", "architecture"):
+            return kind if str(r.get("status")) == "pending" else None
+        if event == "tool_result" and kind == "pr":
             text = json.dumps(_result(r)).lower()
             return "pr" if "confirmation" in text and not _result(r).get("pr_url") else None
-        if event in ("tool_call", "tool_result") and r.get("tool") not in GATE_TOOLS:
+        if event in ("tool_call", "tool_result") and kind is None:
             return None
     return None
 
@@ -484,33 +797,70 @@ def pending_confirmation(session: dict) -> dict | None:
 
 def _story_text(hint: str) -> str:
     """The story block of the story gate's hint: the hint is an instruction, a blank line,
-    then the story."""
+    then the story (or stories)."""
     hint = str(hint or "")
     return hint.split("\n\n", 1)[1].strip() if "\n\n" in hint else hint.strip()
 
 
+def story_gate(feature_summary: str, stories: list[dict], warnings: list[str], text: str) -> dict:
+    """The gate's "story" object. user_story, acceptance_criteria and out_of_scope are the
+    first story's, for older clients."""
+    first = stories[0] if stories else story_item({}, 0)
+    return {"feature_summary": feature_summary, "stories": stories,
+            "plain_language_warnings": warnings, "text": text,
+            "user_story": first["user_story"], "acceptance_criteria": first["acceptance_criteria"],
+            "out_of_scope": first["out_of_scope"]}
+
+
+def _architecture(design_impact, summary, files, docs_diff) -> dict:
+    return {"design_impact": bool(design_impact), "summary": _text(summary),
+            "files": [str(f) for f in files] if isinstance(files, list) else [],
+            "docs_diff": str(docs_diff or "")}
+
+
+def _gate(kind: str, tool: str, call_id, **parts) -> dict:
+    """A gate object with its "story", "architecture" or "pr" part (the others None);
+    "tool" is the gate tool's name (submit_story marks an older gate)."""
+    return {"kind": kind, "tool": tool, "call_id": call_id, "story": parts.get("story"),
+            "architecture": parts.get("architecture"), "pr": parts.get("pr")}
+
+
 def gate_from_session(session: dict) -> dict | None:
-    """The open gate of an ADK session: {kind, call_id, story, pr}, or None."""
+    """The open gate of an ADK session (see SPEC.md "The gate object"), or None."""
     call = pending_confirmation(session)
     if not call:
         return None
     args = call.get("args") or {}
     original = args.get("originalFunctionCall") or {}
-    kind = GATE_TOOLS.get(original.get("name"))
+    tool = original.get("name")
+    kind = GATE_TOOLS.get(tool)
     if kind is None:
         return None
     oargs = original.get("args") or {}
-    hint = (args.get("toolConfirmation") or {}).get("hint") or ""
-    story = pr = None
+    confirmation = args.get("toolConfirmation") or {}
+    hint = confirmation.get("hint") or ""
+    shown = confirmation.get("payload") if isinstance(confirmation.get("payload"), dict) else {}
+    if tool == "submit_story":
+        story = story_gate("", [_old_story(oargs)], [], _story_text(hint) or gate_logic.format_story(
+            oargs.get("user_story"), oargs.get("acceptance_criteria"), oargs.get("out_of_scope")))
+        return _gate(kind, tool, call.get("id"), story=story)
     if kind == "story":
-        story = {"user_story": " ".join(gate_logic._items(oargs.get("user_story"))),
-                 "acceptance_criteria": gate_logic._items(oargs.get("acceptance_criteria")),
-                 "out_of_scope": "; ".join(gate_logic._items(oargs.get("out_of_scope"))),
-                 "text": _story_text(hint) or gate_logic.format_story(
-                     oargs.get("user_story"), oargs.get("acceptance_criteria"), oargs.get("out_of_scope"))}
-    else:
-        pr = {"title": str(oargs.get("title") or ""), "body": str(oargs.get("body") or "")}
-    return {"kind": kind, "call_id": call.get("id"), "story": story, "pr": pr}
+        found = _proposal(oargs, shown, {})
+        story = story_gate(found["feature_summary"], found["stories"], found["plain_language_warnings"],
+                           _story_text(hint) or format_stories(found["feature_summary"], found["stories"]))
+        return _gate(kind, tool, call.get("id"), story=story)
+    if kind == "architecture":
+        def pick(key):
+            return shown.get(key) if key in shown else oargs.get(key)
+        return _gate(kind, tool, call.get("id"), architecture=_architecture(
+            pick("design_impact"), pick("summary"), shown.get("files"), shown.get("docs_diff")))
+    pr = {"title": str(oargs.get("title") or ""), "body": str(oargs.get("body") or "")}
+    return _gate(kind, tool, call.get("id"), pr=pr)
+
+
+def _last_call(records: list[dict], tool: str) -> dict:
+    calls = [r for r in records if r["event"] == "tool_call" and r.get("tool") == tool]
+    return _args(calls[-1]) if calls else {}
 
 
 def gate_from_trail(records: list[dict]) -> dict | None:
@@ -519,78 +869,165 @@ def gate_from_trail(records: list[dict]) -> dict | None:
     kind = trail_gate(records)
     if kind is None:
         return None
-    story = pr = None
     if kind == "story":
+        tool = next((r.get("tool") for r in reversed(records)
+                     if r["event"] == "tool_result" and GATE_TOOLS.get(r.get("tool")) == "story"), None)
         versions = stories(records)
+        story = None
         if versions:
             v = versions[-1]
-            story = {"user_story": v["user_story"], "acceptance_criteria": v["acceptance_criteria"],
-                     "out_of_scope": v["out_of_scope"], "text": v["final_text"]}
-    else:
-        calls = [r for r in records if r["event"] == "tool_call" and r.get("tool") == "commit_and_open_pr"]
-        args = _args(calls[-1]) if calls else {}
-        pr = {"title": str(args.get("title") or ""), "body": str(args.get("body") or "")}
-    return {"kind": kind, "call_id": None, "story": story, "pr": pr}
+            story = story_gate(v["feature_summary"],
+                               [{k: s[k] for k in ("id", "title", "user_story", "acceptance_criteria",
+                                                   "out_of_scope", "technical_notes", "locked")}
+                                for s in v["stories"]],
+                               v["plain_language_warnings"], v["final_text"])
+        return _gate(kind, tool, None, story=story)
+    if kind == "architecture":
+        result = next((_result(r) for r in reversed(records) if _pending(r, "submit_architecture")), {})
+        args = _last_call(records, "submit_architecture")
+        return _gate(kind, "submit_architecture", None, architecture=_architecture(
+            result.get("design_impact", args.get("design_impact")),
+            result.get("summary") or args.get("summary"), result.get("files"), result.get("docs_diff")))
+    args = _last_call(records, "commit_and_open_pr")
+    pr = {"title": str(args.get("title") or ""), "body": str(args.get("body") or ""),
+          "tests": pr_tests(records)}
+    return _gate(kind, "commit_and_open_pr", None, pr=pr)
 
 
 def with_rounds(gate: dict | None, records: list[dict]) -> dict | None:
-    """The gate with the round it is in: "round", "max_rounds" and "can_send_back", and for
-    the story gate "version", the story version waiting in the current task.
+    """The gate with what the trail adds: "round", "max_rounds" and "can_send_back"; for the
+    story gate "version", the story version waiting in the current task; for the PR gate
+    "pr.tests" (pr_tests).
 
-    The PR gate counts build rounds, the story gate story rounds. can_send_back is False in
-    the last round: a send-back there has no round to go to (no Coding round for the PR, no
-    revision for the story), so the console offers approve (or edit) and reject only. An
-    unknown round (no trail) is None and allows a send-back."""
+    The PR gate counts build rounds, the story gate story rounds, the architecture gate
+    design rounds. can_send_back is False in the last round: a send-back there has no round
+    to go to, so the console offers approve (or edit) and reject only. An unknown round (no
+    trail) is None and allows a send-back."""
     if not gate:
         return gate
     extra = {}
-    if gate.get("kind") == "story":
-        rounds, cap = story_round(records) or None, MAX_STORY_ROUNDS
-        # A send-back is revised in the same Code Analysis turn, so version 2 can wait in
-        # round 1: the card says both ("version 2, round 1 of 2").
-        starts = [i for i, r in enumerate(records) if _is_new_task(r)]
-        extra["version"] = len(stories(records[starts[-1] if starts else 0:])) or None
+    kind = gate.get("kind")
+    build, story, design = _current_rounds(records)
+    if kind == "story":
+        rounds, cap = story or None, MAX_STORY_ROUNDS
+        extra["version"] = len(stories(_current_task(records))) or None
+    elif kind == "architecture":
+        rounds, cap = design or None, MAX_DESIGN_ROUNDS
     else:
-        rounds, cap = build_round(records) or None, MAX_BUILD_ROUNDS
-    return {**gate, "round": rounds, "max_rounds": cap,
-            "can_send_back": gate_logic.rounds_left(rounds, cap), **extra}
+        rounds, cap = build or None, MAX_BUILD_ROUNDS
+        if isinstance(gate.get("pr"), dict):
+            extra["pr"] = {**gate["pr"], "tests": pr_tests(records)}
+    return {**gate, "round": rounds, "max_rounds": cap, "can_send_back": rounds_left(rounds, cap), **extra}
 
 
-ACTIONS = ("approve", "edit", "send_back", "reject")
+ACTIONS = ("approve", "edit", "send_back", "reject", "decide")
+# The actions each gate accepts. "story_one" is the single-story gate of older runs
+# (submit_story, or a gate with no "tool").
+GATE_ACTIONS = {"story": ("decide", "approve", "reject"),
+                "story_one": ("approve", "edit", "send_back", "reject"),
+                "architecture": ("approve", "send_back", "reject"),
+                "pr": ("approve", "send_back", "reject")}
 
 
-def answer_part(gate: dict, action: str, comment: str = "", edited_story: str = "") -> dict:
-    """The functionResponse part that answers an open gate.
+def _response(gate: dict, confirmed: bool, payload: dict) -> dict:
+    return {"functionResponse": {"id": gate.get("call_id"), "name": CONFIRMATION,
+                                 "response": {"confirmed": confirmed, "payload": payload}}}
 
-    Story gate: approve -> confirmed; edit -> confirmed with edited_story (required);
-    send_back -> not confirmed with comment (required); reject -> not confirmed, no comment.
-    PR gate: approve -> confirmed; send_back -> not confirmed with comment (required, it goes
-    to Coding); reject -> not confirmed, no comment (stops the run); edit is not allowed.
+
+def _no_round(gate: dict, what: str, then: str) -> ValueError:
+    used = f"{gate.get('round')} of {gate.get('max_rounds')} used"
+    return ValueError(f"No {what} round is left ({used}), {then}")
+
+
+def _story_decisions(gate: dict, decisions, comment: str) -> list[dict]:
+    """The decisions for a stories-gate answer, checked: one per story that is not locked."""
+    stories_ = (gate.get("story") or {}).get("stories") or []
+    open_ids = [s["id"] for s in stories_ if not s.get("locked")]
+    locked = {s["id"] for s in stories_ if s.get("locked")}
+    if not isinstance(decisions, list) or (not decisions and (open_ids or not stories_)):
+        raise ValueError("decisions is required: one per story that is not locked")
+    out: dict[str, dict] = {}
+    for d in decisions:
+        if not isinstance(d, dict):
+            raise ValueError("each decision must be an object: {id, decision, comment?, edited?}")
+        sid, choice = str(d.get("id") or "").strip(), str(d.get("decision") or "").strip()
+        note, edited = str(d.get("comment") or "").strip(), str(d.get("edited") or "").strip()
+        if choice not in STORY_CHOICES:
+            raise ValueError(f"{sid or 'a story'}: decision must be one of {', '.join(STORY_CHOICES)}")
+        if sid in locked:
+            raise ValueError(f"{sid} was approved in an earlier round and is locked: leave it out")
+        if stories_ and sid not in open_ids:
+            raise ValueError(f"No story {sid or '(no id)'} at this gate")
+        if sid in out:
+            raise ValueError(f"{sid} has more than one decision")
+        if choice == "send_back" and not note:
+            raise ValueError(f"{sid}: a comment is required to send it back")
+        if choice == "send_back" and gate.get("can_send_back") is False:
+            raise _no_round(gate, "story", f"so {sid} cannot be sent back: approve, edit or drop it")
+        if choice == "edit" and not edited:
+            raise ValueError(f"{sid}: edited text is required to edit it")
+        out[sid] = {"id": sid, "decision": choice, "comment": note,
+                    "edited": edited if choice == "edit" else ""}
+    missing = [i for i in open_ids if i not in out]
+    if missing:
+        raise ValueError(f"A decision is missing for {', '.join(missing)}")
+    return list(out.values())
+
+
+def answer_part(gate: dict, action: str, comment: str = "", edited_story: str = "",
+                decisions=None) -> dict:
+    """The functionResponse part that answers an open gate (SPEC.md "Answering").
+
+    Stories gate: decide -> confirmed with {decisions, comment} (one decision per story
+    that is not locked); approve -> decide with every story approved; reject -> not
+    confirmed, no comment.
+    Architecture gate: approve -> confirmed with {comment}; send_back -> not confirmed with
+    comment (required, a round left); reject -> not confirmed, no comment.
+    PR gate and the single-story gate of older runs: approve -> confirmed; edit (story
+    only) -> confirmed with edited_story (required); send_back -> not confirmed with comment
+    (required); reject -> not confirmed, no comment.
 
     Raises:
-        ValueError: an unknown action, a missing required field, or edit at the PR gate.
+        ValueError: an unknown action or one the gate does not take, or a rule broken.
     """
     comment, edited = str(comment or "").strip(), str(edited_story or "").strip()
     if action not in ACTIONS:
         raise ValueError(f"action must be one of {', '.join(ACTIONS)}")
-    if gate.get("kind") == "pr" and action == "edit":
+    kind = gate.get("kind")
+    key = "story_one" if kind == "story" and gate.get("tool") != "submit_stories" else kind
+    allowed = GATE_ACTIONS.get(key, GATE_ACTIONS["pr"])  # an unknown kind answers like the PR gate
+    if kind == "pr" and action == "edit":
         raise ValueError("The PR gate cannot be edited: approve, send back with a reason, or reject")
-    if action == "edit" and not edited:
-        raise ValueError("edited_story is required to edit and approve")
+    if action not in allowed:
+        name = {"story": "stories", "story_one": "story", "architecture": "architecture"}.get(key, "PR")
+        raise ValueError(f"The {name} gate does not take {action}: use {', '.join(allowed)}")
+    if key == "story":
+        if action == "reject":
+            return _response(gate, False, {"decisions": [], "comment": ""})
+        if action == "approve":
+            shown = (gate.get("story") or {}).get("stories") or []
+            open_ids = [s["id"] for s in shown if not s.get("locked")]
+            decisions = [{"id": i, "decision": "approve", "comment": "", "edited": ""} for i in open_ids]
+            return _response(gate, True, {"decisions": decisions, "comment": comment})
+        return _response(gate, True, {"decisions": _story_decisions(gate, decisions, comment),
+                                      "comment": comment})
     if action == "send_back" and not comment:
         raise ValueError("A comment is required to send it back")
     if action == "send_back" and gate.get("can_send_back") is False:
-        used = f"{gate.get('round')} of {gate.get('max_rounds')} used"
-        if gate.get("kind") == "story":
-            raise ValueError(f"No story round is left ({used}), so the story cannot be sent back "
-                             "for revision: approve, edit and approve, or reject")
-        raise ValueError(f"No build round is left ({used}), so it cannot be sent back to Coding: "
-                         "approve or reject")
+        if key == "story_one":
+            raise _no_round(gate, "story", "so the story cannot be sent back for revision: approve, "
+                                           "edit and approve, or reject")
+        if key == "architecture":
+            raise _no_round(gate, "design", "so the design cannot be sent back: approve or reject")
+        raise _no_round(gate, "build", "so it cannot be sent back to Coding: approve or reject")
+    if key == "architecture":
+        return _response(gate, action == "approve", {"comment": "" if action == "reject" else comment})
+    if action == "edit" and not edited:
+        raise ValueError("edited_story is required to edit and approve")
     confirmed = action in ("approve", "edit")
     payload = {"comment": "" if action == "reject" else comment,
                "edited_story": edited if action == "edit" else ""}
-    return {"functionResponse": {"id": gate.get("call_id"), "name": CONFIRMATION,
-                                 "response": {"confirmed": confirmed, "payload": payload}}}
+    return _response(gate, confirmed, payload)
 
 
 # ---------------------------------------------------------------- status, stages, timeline
@@ -609,7 +1046,7 @@ def _failed(records: list[dict]) -> bool:
 def status(records: list[dict], gate: dict | None = None, driving: bool = False) -> str:
     """The run's status; see SPEC.md "Status of a run"."""
     if gate:
-        return f"waiting_{gate['kind']}"
+        return WAITING.get(gate["kind"], f"waiting_{gate['kind']}")
     if driving:
         return "running"
     if not records:
@@ -680,15 +1117,20 @@ def stages(records: list[dict], run_status: str) -> list[dict]:
             durations[r.get("agent")] += count(r.get("duration_ms"))
         elif r["event"] == "agent_error":
             errored.add(r.get("agent"))
-    made = {"story_gate": [], "pr_gate": []}
+    made = {stage: [] for stage in GATE_STAGE.values()}
     for d in decisions(records):
-        made["pr_gate" if d["gate"] == "pr" else "story_gate"].append(d)
+        made[GATE_STAGE.get(d["gate"], "story_gate")].append(d)
+    waiting = {GATE_STAGE[kind] for kind, name in WAITING.items() if run_status == name}
     active = current_agent(records) if run_status == "running" else None
     terminal = run_status in TERMINAL
+    keys = [key for key, _ in STAGES]
     out = []
-    for key, label in STAGES:
+    for i, (key, label) in enumerate(STAGES):
         if key in made:
-            state = _gate_state(made[key], run_status == f"waiting_{key.split('_')[0]}", terminal)
+            # A gate with no answer that later agents ran past was skipped (an older run with
+            # no architecture review).
+            passed = any(started[k] for k in keys[i + 1:])
+            state = _gate_state(made[key], key in waiting, terminal or passed)
             out.append({"key": key, "label": label, "state": state, "rounds": len(made[key]),
                         "duration_ms": None, "human": True})
         else:
@@ -843,7 +1285,7 @@ def _gate_agent(records: list[dict], kind: str) -> str:
     for r in reversed(records):
         if r["event"] == "tool_call" and GATE_TOOLS.get(r.get("tool")) == kind and r.get("agent"):
             return r["agent"]
-    return "code_analysis" if kind == "story" else "code_review"
+    return GATE_AGENT.get(kind, "code_review")
 
 
 def _tools_state(records: list[dict]) -> tuple[dict, str | None]:
@@ -895,13 +1337,14 @@ def graph_state(records: list[dict], run_status: str, gate: dict | None = None,
     open_agents, _ = _open_agents(_last_run(records))
     active_agent = open_agents[-1] if running and open_agents else None
     tools, active_tool = _tools_state(records)
-    build, story = _current_rounds(records)
+    build, story, design = _current_rounds(records)
     if not running:
         active_tool = None
     if active_tool:
         tools[active_tool]["active"] = True
-    kind = (gate or {}).get("kind") or (run_status.removeprefix("waiting_")
-                                        if run_status.startswith("waiting_") else None)
+    by_status = {name: kind for kind, name in WAITING.items()}
+    kind = (gate or {}).get("kind") or by_status.get(run_status) or (
+        run_status.removeprefix("waiting_") if run_status.startswith("waiting_") else None)
     waiting = _gate_agent(records, kind) if kind else None
     spent = {row["agent"]: row for row in usage(records, prices or {})["by_agent"]}
     started, errored = defaultdict(int), set()
@@ -911,6 +1354,9 @@ def graph_state(records: list[dict], run_status: str, gate: dict | None = None,
         elif r["event"] == "agent_error":
             errored.add(r.get("agent"))
     names = [*LEAF_AGENTS, *(a for a in started if a and a not in LEAF_AGENTS and a not in CONTAINER_AGENTS)]
+    loops = {"define_story": {"round": story, "max_rounds": MAX_STORY_ROUNDS},
+             "define_design": {"round": design, "max_rounds": MAX_DESIGN_ROUNDS},
+             "build_and_verify": {"round": build, "max_rounds": MAX_BUILD_ROUNDS}}
     agents = {}
     for name in names:
         if name in errored and run_status == "failed":
@@ -926,12 +1372,12 @@ def graph_state(records: list[dict], run_status: str, gate: dict | None = None,
         agents[name] = {"state": state, "calls": row["calls"],
                         "tokens": {"prompt": row["prompt"], "output": row["output"]},
                         "cost_usd": row["cost_usd"], "duration_ms": row["duration_ms"],
-                        "rounds": ({"define_story": story, "build_and_verify": build}[loop]
-                                   if loop and started[name] else started[name]),
+                        # An older trail has no design rounds: its architect's turns serve.
+                        "rounds": ((loops[loop]["round"] or started[name]) if loop and started[name]
+                                   else started[name]),
                         "turns": started[name]}
     return {"agents": agents, "tools": tools, "active_agent": active_agent, "active_tool": active_tool,
-            "loops": {"define_story": {"round": story, "max_rounds": MAX_STORY_ROUNDS},
-                      "build_and_verify": {"round": build, "max_rounds": MAX_BUILD_ROUNDS}}}
+            "loops": loops}
 
 
 def summary(run_id: str, records: list[dict], prices: dict, live: dict | None = None) -> dict:
@@ -997,7 +1443,8 @@ def detail(run_id: str, records: list[dict], prices: dict, live: dict | None = N
 
 
 def all_stories(runs: dict[str, list[dict]]) -> list[dict]:
-    """Every story version across runs, newest first."""
+    """Every story version across runs, newest first, each with its "stories" (an older
+    single-story version is a list of one)."""
     out = []
     for run_id, records in runs.items():
         run_task = task(records)
@@ -1007,7 +1454,9 @@ def all_stories(runs: dict[str, list[dict]]) -> list[dict]:
                         "acceptance_criteria": v["acceptance_criteria"],
                         "out_of_scope": v["out_of_scope"], "comment": v["comment"],
                         "proposed_at": v["proposed_at"], "decided_at": v["decided_at"],
-                        "final_text": v["final_text"]})
+                        "final_text": v["final_text"], "feature_summary": v["feature_summary"],
+                        "stories": v["stories"],
+                        "plain_language_warnings": v["plain_language_warnings"]})
     return sorted(out, key=lambda s: (str(s["proposed_at"] or ""), s["version"]), reverse=True)
 
 

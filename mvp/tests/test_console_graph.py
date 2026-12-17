@@ -116,7 +116,14 @@ class Static(unittest.TestCase):
         self.assertEqual(agents, ["orchestrator", "code_analysis", "architecture", "coding", "testing",
                                   "code_review"])
         gates = {n["id"]: n["gate"] for n in g["nodes"] if "gate" in n}
-        self.assertEqual(gates, {"code_analysis/submit_story": "story", "code_review/commit_and_open_pr": "pr"})
+        self.assertEqual(gates, {"code_analysis/submit_stories": "story",
+                                 "architecture/submit_architecture": "architecture",
+                                 "code_review/commit_and_open_pr": "pr"})
+        nodes = {n["id"]: n for n in g["nodes"]}
+        self.assertEqual({k: nodes["define_design"][k] for k in ("kind", "parent", "order", "max_iterations")},
+                         {"kind": "loop", "parent": "dev_team", "order": 2, "max_iterations": 2})
+        self.assertEqual((nodes["architecture"]["parent"], nodes["build_and_verify"]["order"]),
+                         ("define_design", 3))
 
 
 def _without_models(nodes):

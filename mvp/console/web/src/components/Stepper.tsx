@@ -7,6 +7,7 @@ export const PIPELINE: { key: string; label: string; gate?: boolean }[] = [
   { key: "code_analysis", label: "Code analysis" },
   { key: "story_gate", label: "Story review (you)", gate: true },
   { key: "architecture", label: "Architecture" },
+  { key: "design_gate", label: "Architecture review (you)", gate: true },
   { key: "coding", label: "Coding" },
   { key: "testing", label: "Testing" },
   { key: "code_review", label: "Code review" },
@@ -23,10 +24,10 @@ const STATE_WORD: Record<string, string> = {
 };
 
 export function isGateStage(key: string): boolean {
-  return key === "story_gate" || key === "pr_gate";
+  return key === "story_gate" || key === "design_gate" || key === "pr_gate";
 }
 
-/** Merge the API stages onto the fixed pipeline so the stepper always shows all 8. */
+/** Merge the API stages onto the fixed pipeline so the stepper always shows all 9. */
 export function mergeStages(stages: Stage[] | undefined): Stage[] {
   const byKey = new Map((stages ?? []).map((s) => [s.key, s]));
   return PIPELINE.map((p) => {

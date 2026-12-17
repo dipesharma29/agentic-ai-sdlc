@@ -7,7 +7,8 @@ Two limits are enforced here in code rather than asked for in a prompt:
 - approval is refused while the test suite is failing;
 - approval is refused in the turn a human sent the pull request back (the next Coding
   round lifts that hold, gates.start_build_round);
-- no pull request can be opened unless the reviewer approved in this run.
+- no pull request can be opened unless the reviewer approved in this run;
+- the PR body ends with a "## Test results" section written from the last test run.
 """
 
 from typing import Any
@@ -35,6 +36,7 @@ def approve_changes(summary: str, tool_context: ToolContext) -> dict:
                 "message": "Cannot approve: a human just sent this pull request back. The Coding "
                            "agent addresses the comment in the next round. End your turn."}
     result = tools.run_tests()
+    tool_context.state[gate_logic.LAST_TESTS] = result
     if result.get("status") != "passed":
         tool_context.state[VERDICT_KEY] = CHANGES_REQUESTED
         return {"status": "error",
@@ -56,6 +58,19 @@ def request_changes(reasons: list[str], tool_context: ToolContext) -> dict:
         return {"status": "error", "message": "Give at least one specific reason."}
     tool_context.state[VERDICT_KEY] = CHANGES_REQUESTED
     return {"status": CHANGES_REQUESTED, "reasons": reasons}
+
+
+def commit_and_open_pr(title: str, body: str, tool_context: ToolContext) -> dict:
+    """Commit all changes on the current agent/ branch, push it, and open a pull request.
+    Only call this after run_tests passed. A human reviews and merges the PR; you never merge.
+
+    Args:
+        title: short PR title.
+        body: PR description: the task, root cause, what changed, test result.
+    """
+    # The test section is written by code from the last real test run, never by the model.
+    section = gate_logic.format_test_section(tool_context.state.get(gate_logic.LAST_TESTS))
+    return tools.commit_and_open_pr(title, f"{str(body or '').rstrip()}\n\n{section}")
 
 
 def require_review_approval(tool: BaseTool, args: dict[str, Any],

@@ -1,18 +1,19 @@
-"""The story gate's send-back, run through ADK's real LoopAgent with a scripted model.
+"""The story and design gates, run through ADK's real LoopAgents with a scripted model.
 
-What is proven here, with the dev team's own Code Analysis and Architecture agents
+What is proven here, with the dev team's own Code Analysis, Architecture and Testing agents
 (cloned from agent.py: same prompts, callbacks and tools, only the model is a fake):
-- a human who sends the story back with a comment gets another Code Analysis round, with
-  the comment in its prompt; the turn resumed with the answer is not counted as a round;
-- a send-back in the last story round has no round left: it is recorded as rejected with
-  the comment kept, the agent is told the run stops, no gate opens again and no later
-  agent runs;
-- a story approved in round 2 lets the later agents run.
+- rounds are counted per gate opening: a story sent back and revised inside the same
+  Code Analysis turn is round 2, and a send-back there has no round left (the story is
+  dropped), so a send-back can never loop for ever;
+- approved stories are locked, and the run goes on with the approved ones;
+- the architecture review: a send-back is revised and approved, a send-back in the last
+  round stops the run, and an Architecture turn that never submits blocks the run;
+- no code agent runs without both approvals.
 
-The decisions themselves are tested without ADK in test_gate_logic.py. This file needs
+The decisions themselves are tested without ADK in test_gate_logic_v2.py. This file needs
 google-adk and skips cleanly without it (CI installs nothing); it runs in the Docker
-image. No network and no Vertex AI: the model is a local fake, and the feedback store and
-the story file are patched out.
+image. No network and no Vertex AI: the model is a local fake, and the feedback store,
+the story file and the docs diff are patched out.
 
 Run from the repository root::
 
@@ -39,13 +40,21 @@ if HAS_ADK:
     from google.adk.runners import InMemoryRunner
     from google.genai import types
 
-STORY = {"user_story": "As a clerk, I want paging, so that lists load fast.",
-         "acceptance_criteria": ["Given 120 rows, when I ask for 50, then I get 50"],
-         "out_of_scope": "Other endpoints"}
+
+def story(sid, title):
+    return {"id": sid, "title": title,
+            "user_story": f"As a clerk, I want {title.lower()}, so that lists load fast.",
+            "acceptance_criteria": ["Given many rows, when I open the list, then I see a page"],
+            "out_of_scope": "Other lists", "technical_notes": "limit and offset on GET /items"}
+
+
+STORIES = {"feature_summary": "Paging", "stories": [story("S1", "Paging"),
+                                                     story("S2", "Empty page")]}
+DESIGN = {"design_impact": False, "summary": "No design impact: one route gains paging."}
 
 
 @unittest.skipUnless(HAS_ADK, "google-adk is not installed (runs in the Docker image)")
-class StorySendBackThroughTheLoop(unittest.TestCase):
+class GatesThroughTheLoops(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
@@ -56,10 +65,13 @@ class StorySendBackThroughTheLoop(unittest.TestCase):
         cls.logic = importlib.import_module("dev_team.gate_logic")
 
         class ScriptedLlm(BaseLlm):
-            """Proposes a story in a new turn and ends the turn once submit_story answers."""
+            """Calls its gate tool in a new turn, calls it again after a send-back (inside the
+            same turn), and ends the turn on any other answer."""
 
             model: str = "scripted"
             role: str = ""
+            tool: str = ""
+            args: dict = {}
             instructions: list = []
 
             async def generate_content_async(self, llm_request, stream=False):
@@ -70,34 +82,48 @@ class StorySendBackThroughTheLoop(unittest.TestCase):
                         prompt_token_count=1, candidates_token_count=1, total_token_count=2))
 
             def _next(self, llm_request):
-                if self.role != "analyst":
+                if not self.tool:
                     return types.Part(text=f"{self.role} done")
                 last = llm_request.contents[-1].parts[-1] if llm_request.contents else None
                 response = last.function_response if last is not None else None
-                if response is None or response.name != "submit_story":
-                    return types.Part(function_call=types.FunctionCall(name="submit_story", args=STORY))
-                return types.Part(text=f"STORY: {(response.response or {}).get('status')}")
+                status = (response.response or {}).get("status") if response else None
+                if response is None or response.name != self.tool or status == "changes_requested":
+                    return types.Part(function_call=types.FunctionCall(name=self.tool,
+                                                                       args=self.args))
+                return types.Part(text=f"{self.role}: {status}")
 
         cls.ScriptedLlm = ScriptedLlm
 
     def setUp(self):
         self.recorded = []
+        docs = {"files": [], "docs_diff": "", "truncated": False}
         for patch in (
                 mock.patch.object(self.gates, "_record", side_effect=self._record),
                 mock.patch.object(self.gates, "_write_story_file",
-                                  return_value={"status": "written", "path": "docs/stories/x.md"})):
+                                  return_value={"status": "written", "path": "docs/stories/x.md"}),
+                mock.patch.object(self.gates.tools, "docs_changes", return_value=docs)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.models = {role: self.ScriptedLlm(role=role, instructions=[])
-                       for role in ("analyst", "architect")}
+
+    def build(self, architect_submits: bool = True):
+        self.models = {
+            "analyst": self.ScriptedLlm(role="analyst", tool="submit_stories", args=STORIES,
+                                        instructions=[]),
+            "architect": self.ScriptedLlm(role="architect", instructions=[],
+                                          tool="submit_architecture" if architect_submits else "",
+                                          args=DESIGN),
+            "tester": self.ScriptedLlm(role="tester", instructions=[])}
         a = self.agent
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
-            loop = LoopAgent(name="define_story", max_iterations=a.MAX_STORY_ROUNDS,
-                             sub_agents=[a.analyst.clone({"model": self.models["analyst"]})])
+            story_loop = LoopAgent(name="define_story", max_iterations=a.MAX_STORY_ROUNDS,
+                                   sub_agents=[a.analyst.clone({"model": self.models["analyst"]})])
+            design_loop = LoopAgent(name="define_design", max_iterations=a.MAX_DESIGN_ROUNDS,
+                                    sub_agents=[a.architect.clone(
+                                        {"model": self.models["architect"]})])
             root = SequentialAgent(name="dev_team", sub_agents=[
-                loop, a.architect.clone({"model": self.models["architect"]})])
-        app = App(name="story_test", root_agent=root,
+                story_loop, design_loop, a.tester.clone({"model": self.models["tester"]})])
+        app = App(name="gates_test", root_agent=root,
                   resumability_config=ResumabilityConfig(is_resumable=True))
         self.runner = InMemoryRunner(app=app)
 
@@ -107,7 +133,8 @@ class StorySendBackThroughTheLoop(unittest.TestCase):
 
     async def _start(self) -> list:
         session = await self.runner.session_service.create_session(
-            app_name="story_test", user_id="u", state={"plan": "GOAL: paging", "lessons": "none yet"})
+            app_name="gates_test", user_id="u",
+            state={"plan": "GOAL: paging", "lessons": "none yet"})
         self.session_id = session.id
         return await self._run(types.Content(role="user", parts=[types.Part(text="Go")]))
 
@@ -121,66 +148,124 @@ class StorySendBackThroughTheLoop(unittest.TestCase):
                  if fc.name == "adk_request_confirmation"]
         return calls[-1].id if calls else None
 
-    async def _answer(self, call_id: str, confirmed: bool, comment: str = "") -> list:
+    async def _answer(self, call_id: str, confirmed: bool, payload: dict) -> list:
         part = types.Part(function_response=types.FunctionResponse(
             id=call_id, name="adk_request_confirmation",
-            response={"confirmed": confirmed, "payload": {"comment": comment, "edited_story": ""}}))
+            response={"confirmed": confirmed, "payload": payload}))
         return await self._run(types.Content(role="user", parts=[part]))
 
     async def _state(self) -> dict:
         session = await self.runner.session_service.get_session(
-            app_name="story_test", user_id="u", session_id=self.session_id)
+            app_name="gates_test", user_id="u", session_id=self.session_id)
         return session.state
 
     def _calls(self, role: str) -> int:
         return len(self.models[role].instructions)
 
-    def test_a_send_back_in_the_last_story_round_stops_the_run(self):
-        asyncio.run(self._a_send_back_in_the_last_story_round_stops_the_run())
+    @staticmethod
+    def _told(events, tool: str) -> list:
+        return [r.response for e in events for r in e.get_function_responses() if r.name == tool]
 
-    async def _a_send_back_in_the_last_story_round_stops_the_run(self):
-        self.assertEqual(self.agent.MAX_STORY_ROUNDS, 2)
+    async def _stories_approved(self) -> str:
+        """Approve all stories at once; returns the design gate's call id."""
+        gate = self._pending_gate(await self._start())
+        return self._pending_gate(await self._answer(gate, True, {"decisions": [], "comment": ""}))
+
+    def test_a_story_send_back_revised_in_the_same_turn_is_capped(self):
+        self.build()
+        asyncio.run(self._story_send_back_capped())
+
+    async def _story_send_back_capped(self):
+        L = self.logic
+        back = {"decisions": [{"id": "S2", "decision": "send_back", "comment": "Say how many"}],
+                "comment": ""}
         gate1 = self._pending_gate(await self._start())
-        self.assertIsNotNone(gate1, "round 1 should pause at the story gate")
-        state = await self._state()
-        self.assertEqual((state[self.logic.STORY_ROUND], state[self.logic.STORY_ASKED]), (1, True))
+        self.assertEqual((await self._state())[L.STORY_ROUND], 1)
 
-        events = await self._answer(gate1, False, "Cover limit=0 too")
+        events = await self._answer(gate1, True, back)
         gate2 = self._pending_gate(events)
-        self.assertIsNotNone(gate2, "round 2 should reach the story gate again")
+        self.assertIsNotNone(gate2, "the revision reaches the story gate again")
         self.assertNotEqual(gate1, gate2)
-        # The resumed turn was round 1 still; the revision is round 2.
-        self.assertEqual((await self._state())[self.logic.STORY_ROUND], 2)
-        self.assertEqual(self.recorded, [("story", "changes_requested", "Cover limit=0 too")])
-        self.assertIn("Cover limit=0 too", self.models["analyst"].instructions[-1])
-
-        events = await self._answer(gate2, False, "Still missing the empty page")
-        self.assertIsNone(self._pending_gate(events), "no round after the last one")
-        self.assertEqual(self.recorded[-1], ("story", "rejected", "Still missing the empty page"))
-        told = [r.response for e in events for r in e.get_function_responses()
-                if r.name == "submit_story"]
-        self.assertEqual(told[-1]["status"], self.logic.REJECTED)
-        self.assertEqual(told[-1]["comment"], "Still missing the empty page")
-        self.assertIn("last story round", told[-1]["message"])
-        self.assertEqual(self._calls("architect"), 0, "no later agent runs after a stop")
         state = await self._state()
-        self.assertEqual(state[self.logic.STORY_VERDICT], self.logic.REJECTED)
-        self.assertEqual(state[self.logic.STORY_ROUND], 2)
-        self.assertFalse(state.get(self.logic.STORY_ASKED))
+        # Revised inside the same turn, and still counted as round 2.
+        self.assertEqual(state[L.STORY_ROUND], 2)
+        self.assertEqual(state[L.STORY_IDS_LOCKED], ["S1"])
+        self.assertEqual(self.recorded, [("story", "approved", ""),
+                                         ("story", "changes_requested", "Say how many")])
 
-    def test_a_story_approved_in_round_two_lets_the_run_go_on(self):
-        asyncio.run(self._a_story_approved_in_round_two_lets_the_run_go_on())
-
-    async def _a_story_approved_in_round_two_lets_the_run_go_on(self):
-        gate1 = self._pending_gate(await self._start())
-        gate2 = self._pending_gate(await self._answer(gate1, False, "Cover limit=0 too"))
-        events = await self._answer(gate2, True)
-        self.assertIsNone(self._pending_gate(events))
-        self.assertEqual([d[1] for d in self.recorded], ["changes_requested", "approved"])
+        events = await self._answer(gate2, True, back)
+        told = self._told(events, "submit_stories")[-1]
+        self.assertEqual((told["status"], told["dropped"], told["approved"]),
+                         (L.APPROVED, ["S2"], ["S1"]))
+        self.assertEqual(self.recorded[-1], ("story", "rejected", "Say how many"))
+        self.assertEqual(len(self.recorded), 3, "the locked S1 is not recorded again")
+        state = await self._state()
+        self.assertEqual((state[L.STORY_VERDICT], state[L.STORY_ROUND]), (L.APPROVED, 2))
+        self.assertNotIn("S2:", state["approved_story"])
+        # The run went on to the architecture review.
         self.assertEqual(self._calls("architect"), 1)
+        self.assertIsNotNone(self._pending_gate(events))
+        self.assertEqual(self._calls("tester"), 0)
+
+    def test_a_design_sent_back_and_approved_lets_the_code_agents_run(self):
+        self.build()
+        asyncio.run(self._design_sent_back_then_approved())
+
+    async def _design_sent_back_then_approved(self):
+        L = self.logic
+        gate1 = await self._stories_approved()
+        self.assertIsNotNone(gate1, "the design gate opens")
+        self.assertEqual((await self._state())[L.DESIGN_ROUND], 1)
+        gate2 = self._pending_gate(await self._answer(gate1, False, {"comment": "Write an ADR"}))
+        self.assertIsNotNone(gate2)
+        self.assertEqual((await self._state())[L.DESIGN_ROUND], 2)
+        self.assertEqual(self._calls("tester"), 0)
+        events = await self._answer(gate2, True, {"comment": ""})
+        self.assertIsNone(self._pending_gate(events))
         state = await self._state()
-        self.assertEqual((state[self.logic.STORY_VERDICT], state[self.logic.STORY_ROUND]),
-                         (self.logic.APPROVED, 2))
+        self.assertEqual((state[L.DESIGN_VERDICT], state[L.APPROVED_DESIGN]),
+                         (L.APPROVED, DESIGN["summary"]))
+        self.assertEqual(self._calls("tester"), 1)
+        self.assertEqual([r[:2] for r in self.recorded if r[0] == "architecture"],
+                         [("architecture", "changes_requested"), ("architecture", "approved")])
+
+    def test_a_design_send_back_in_the_last_round_stops_the_run(self):
+        self.build()
+        asyncio.run(self._design_last_round())
+
+    async def _design_last_round(self):
+        L = self.logic
+        gate = await self._stories_approved()
+        gate = self._pending_gate(await self._answer(gate, False, {"comment": "Write an ADR"}))
+        events = await self._answer(gate, False, {"comment": "Still none"})
+        self.assertIsNone(self._pending_gate(events), "no round after the last one")
+        told = self._told(events, "submit_architecture")[-1]
+        self.assertEqual((told["status"], told["comment"]), (L.REJECTED, "Still none"))
+        self.assertEqual(self._calls("tester"), 0, "no code agent after a stop")
+        self.assertEqual((await self._state())[L.DESIGN_VERDICT], L.REJECTED)
+
+    def test_an_architect_that_never_submits_blocks_the_run(self):
+        self.build(architect_submits=False)
+        asyncio.run(self._architect_never_submits())
+
+    async def _architect_never_submits(self):
+        L = self.logic
+        self.assertIsNone(await self._stories_approved())
+        state = await self._state()
+        self.assertEqual(state["run_blocked"], L.DESIGN_NOT_SUBMITTED)
+        self.assertEqual(self._calls("architect"), 1, "the loop ends at once")
+        self.assertEqual(self._calls("tester"), 0)
+
+    def test_rejecting_the_whole_set_stops_the_run(self):
+        self.build()
+        asyncio.run(self._reject_all())
+
+    async def _reject_all(self):
+        gate = self._pending_gate(await self._start())
+        events = await self._answer(gate, False, {"decisions": [], "comment": ""})
+        self.assertIsNone(self._pending_gate(events))
+        self.assertEqual(self.recorded, [("story", "rejected", "")])
+        self.assertEqual((self._calls("architect"), self._calls("tester")), (0, 0))
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import {
   bestLayout,
   currentNode,
   fitViewport,
+  readableViewport,
   frameLabel,
   gateState,
   graphStateOf,
@@ -45,6 +46,14 @@ const STATE_WORD: Record<NodeState, string> = {
   failed: "failed",
   skipped: "skipped",
 };
+
+/** An agent whose gate is open is paused, not waiting: only the gate square asks for a person. */
+export const AGENT_PAUSED = "Paused for review";
+
+/** How an agent node's state reads aloud. */
+function agentWord(state: NodeState): string {
+  return state === "waiting" ? AGENT_PAUSED.toLowerCase() : STATE_WORD[state];
+}
 
 function Glyph({ state }: { state: NodeState }) {
   if (state === "done")
@@ -190,7 +199,7 @@ const AgentNode = memo(function AgentNode({ data }: NodeProps<Node<AgentData>>) 
         type="button"
         className="tg-hit nodrag"
         onClick={(e) => onOpen(a.id, e.currentTarget)}
-        aria-label={`${a.label}, ${STATE_WORD[state]}. Open details`}
+        aria-label={`${a.label}, ${agentWord(state)}. Open details`}
       >
         <span className="tg-circle">
           <Glyph state={state} />
@@ -198,7 +207,7 @@ const AgentNode = memo(function AgentNode({ data }: NodeProps<Node<AgentData>>) 
         <span className="tg-text">
           <span className="tg-label">{a.label}</span>
           <span className="tg-meta">
-            {state === "waiting" ? <span className="tg-wait">Waiting for you</span> : null}
+            {state === "waiting" ? <span className="tg-wait">{AGENT_PAUSED}</span> : null}
             {model ? (
               <span className="mono" title={a.model ?? undefined} translate="no">
                 {model}
@@ -441,22 +450,28 @@ function usePaneSize(target: React.RefObject<HTMLDivElement>): Size | null {
 }
 
 /**
- * Zoom buttons, and fit-to-view on load, on resize and on "Fit". The fit comes from the
- * layout box and the measured pane, so every agent and both gates are always inside it.
+ * Zoom buttons, the opening view, and "Fit". The opening view (on load, on resize, and when
+ * the run moves to another node) fits the team but never goes below READABLE_ZOOM, so text
+ * stays at least 12px; past that the pane scrolls, centred on the current node. "Fit" shows
+ * every agent and gate at once, at whatever zoom that takes.
  */
-function Zoom({ layout, size }: { layout: Layout; size: Size | null }) {
+function Zoom({ layout, size, focus }: { layout: Layout; size: Size | null; focus: string | null }) {
   const rf = useReactFlow();
   const dur = reducedMotion() ? 0 : 160;
   const fit = (duration = 0) => {
     if (!size) return;
     void rf.setViewport(fitViewport(layout, size.w, size.h, { minZoom: MIN_ZOOM }), { duration });
   };
-  const fitRef = useRef(fit);
-  fitRef.current = fit;
-  // fit on load, when the pane changes size, and when the layout changes
+  const open = () => {
+    if (!size) return;
+    const node = [...layout.agents, ...layout.gates].find((n) => n.id === focus) ?? null;
+    void rf.setViewport(readableViewport(layout, size.w, size.h, node), { duration: 0 });
+  };
+  const openRef = useRef(open);
+  openRef.current = open;
   useEffect(() => {
-    fitRef.current(0);
-  }, [layout.width, layout.height, size?.w, size?.h]);
+    openRef.current();
+  }, [layout.width, layout.height, size?.w, size?.h, focus]);
   return (
     <div className="tg-zoom" role="group" aria-label="Graph view">
       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void rf.zoomIn({ duration: dur })} aria-label="Zoom in">
@@ -498,7 +513,8 @@ function TeamGraphInner({ graph, run, onOpen, provisional = false }: TeamGraphPr
     .map((id) => {
       const a = layout.agents.find((x) => x.id === id);
       const g = layout.gates.find((x) => x.id === id);
-      return `${a?.label ?? g?.label ?? id}: ${STATE_WORD[flow.states[id] ?? "pending"]}`;
+      const state = flow.states[id] ?? "pending";
+      return `${a?.label ?? g?.label ?? id}: ${a ? agentWord(state) : STATE_WORD[state]}`;
     })
     .join("; ");
 
@@ -517,11 +533,11 @@ function TeamGraphInner({ graph, run, onOpen, provisional = false }: TeamGraphPr
         edgesFocusable={false}
         elementsSelectable={false}
         zoomOnDoubleClick={false}
-        panOnScroll={false}
+        panOnScroll
         preventScrolling
         proOptions={{ hideAttribution: false }}
       >
-        <Zoom layout={layout} size={size} />
+        <Zoom layout={layout} size={size} focus={flow.current} />
       </ReactFlow>
       {graph.source === "static" && !provisional ? (
         <p className="tg-note" title="The console server did not describe the team; this is the built-in copy.">

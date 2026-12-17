@@ -6,14 +6,27 @@ import { isAtBottom, onNewItems, type StreamItem } from "../stream";
 
 /** "Story review needs you, round 1 of 2". */
 export function gateCardTitle(gate: Gate): string {
-  const name = gate.kind === "story" ? "Story review" : "PR review";
+  const name = gate.kind === "story" ? "Story review" : gate.kind === "architecture" ? "Architecture review" : "PR review";
   const round = roundLabel(gate);
   return `${name} needs you${round ? `, ${round.charAt(0).toLowerCase()}${round.slice(1)}` : ""}`;
 }
 
 /** One line that says what the gate is about. */
 export function gateSummary(gate: Gate): string {
-  if (gate.kind === "story") return gate.story?.user_story || "The team proposed a user story.";
+  if (gate.kind === "story") {
+    const list = gate.story?.stories ?? [];
+    if (list.length > 1) {
+      const head = gate.story?.feature_summary?.trim();
+      const n = `${list.length} stories`;
+      return head ? `${n}: ${head}` : `${n}: ${list.map((s) => s.title || s.id).join("; ")}`;
+    }
+    return list[0]?.user_story || gate.story?.user_story || "The team proposed a user story.";
+  }
+  if (gate.kind === "architecture") {
+    const a = gate.architecture;
+    if (!a) return "The Architecture agent wants its design reviewed.";
+    return `${a.design_impact ? "Design changes" : "No design impact"}: ${a.summary || "no summary given."}`;
+  }
   return gate.pr?.title || "The team wants to open a pull request.";
 }
 

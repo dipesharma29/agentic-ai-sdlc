@@ -1,13 +1,14 @@
 import { useState } from "react";
-import type { RunUsage, StoryVersion, TestResult } from "../api";
+import type { RunUsage, StoryVersion, TestResult, VersionStory } from "../api";
 import { agentLabel, costLabel, formatDate, formatDuration, formatInt, formatTokens, isoTitle } from "../format";
 import { wordDiff } from "../diff";
 import { StoryBody } from "./GatePanel";
 import { Chevron, Dash, Empty, VerdictBadge } from "./ui";
+import { verdictBadge } from "../status";
 
 /* ---------- Tests ---------- */
 
-function FailureMessage({ text }: { text: string }) {
+export function FailureMessage({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const long = text.split("\n").length > 6 || text.length > 600;
   return (
@@ -177,10 +178,75 @@ function VersionDiff({ prev, cur }: { prev: StoryVersion; cur: StoryVersion }) {
   );
 }
 
-export function storyPlain(s: Pick<StoryVersion, "user_story" | "acceptance_criteria" | "out_of_scope">): string {
+export function storyPlain(
+  s: Pick<StoryVersion, "user_story" | "acceptance_criteria" | "out_of_scope"> & { stories?: VersionStory[] },
+): string {
+  if (s.stories && s.stories.length > 0) {
+    return s.stories
+      .map((x) => [`${x.id}${x.title ? `: ${x.title}` : ""}`, storyPlain({ ...x, stories: undefined })].join("\n"))
+      .join("\n\n");
+  }
   const lines = [s.user_story, ...s.acceptance_criteria.map((c, i) => `${i + 1}. ${c}`)];
   if (s.out_of_scope) lines.push(`Out of scope: ${s.out_of_scope}`);
   return lines.join("\n");
+}
+
+/** Every story of a version with its own verdict; an older version is one story. */
+export function VersionStories({
+  v,
+}: {
+  v: Pick<StoryVersion, "user_story" | "acceptance_criteria" | "out_of_scope" | "stories" | "feature_summary">;
+}) {
+  const list = v.stories ?? [];
+  if (list.length === 0) {
+    return <StoryBody user_story={v.user_story} acceptance_criteria={v.acceptance_criteria ?? []} out_of_scope={v.out_of_scope} />;
+  }
+  return (
+    <div className="version-stories">
+      {v.feature_summary ? <p className="prose">{v.feature_summary}</p> : null}
+      <ol className="vs-list">
+        {list.map((s) => {
+          // a story approved in an earlier round is locked: it is not pending in this one
+          const b =
+            s.locked && (!s.verdict || s.verdict === "pending")
+              ? { label: "Approved in an earlier round", family: "success" }
+              : s.verdict
+                ? verdictBadge(s.verdict)
+                : null;
+          return (
+            <li key={s.id} className="vs-item">
+              <div className="vs-head">
+                <span className="story-id mono">{s.id}</span>
+                {s.title ? <span className="vs-title">{s.title}</span> : null}
+                {b ? <span className={`badge badge-${b.family}`}>{b.label}</span> : null}
+              </div>
+              <p className="vs-text">{s.edited || s.user_story}</p>
+              {s.edited && s.edited !== s.user_story ? (
+                <p className="note">Proposed: {s.user_story}</p>
+              ) : null}
+              {s.acceptance_criteria?.length ? (
+                <ol className="criteria">
+                  {s.acceptance_criteria.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ol>
+              ) : null}
+              {s.out_of_scope ? <p className="note">Out of scope: {s.out_of_scope}</p> : null}
+              {s.technical_notes ? (
+                <details className="tech-notes">
+                  <summary>
+                    <Chevron /> Technical notes (for developers)
+                  </summary>
+                  <p className="reveal">{s.technical_notes}</p>
+                </details>
+              ) : null}
+              <CommentBlock text={s.comment ?? null} />
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
 }
 
 export function VersionHead({ v }: { v: StoryVersion }) {
@@ -220,7 +286,7 @@ export function StoriesPanel({ stories }: { stories: StoryVersion[] }) {
           <article key={v.version} className="version-item">
             <VersionHead v={v} />
             <div style={{ display: "grid", gap: 16 }}>
-              <StoryBody user_story={v.user_story} acceptance_criteria={v.acceptance_criteria} out_of_scope={v.out_of_scope} />
+              <VersionStories v={v} />
               {v.verdict === "approved_edited" && v.final_text ? (
                 <div className="part" style={{ display: "grid", gap: 4 }}>
                   <h3>Approved text, as edited by you</h3>

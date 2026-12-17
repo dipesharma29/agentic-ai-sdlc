@@ -1,4 +1,4 @@
-"""Realistic demo data for the console, with no model and no ADK: four audit trails and a
+"""Realistic demo data for the console, with no model and no ADK: six audit trails and a
 feedback store.
 
     python -m console.demo_data /tmp/console-demo        # from mvp/
@@ -12,7 +12,13 @@ The runs, against the clinic-api demo target:
 - s-demo0003: waiting at the PR gate;
 - s-demo0004: failed, a model error ended it during Coding. Its model calls carry no reply
   text, like a trail written before audit.py recorded it, so the console falls back to the
-  ADK session for the dashboard's messages.
+  ADK session for the dashboard's messages;
+- s-demo0005: three stories (S2 sent back in round 1, approved in round 2), no design
+  impact approved at the architecture review, waiting at the PR gate with test cases;
+- s-demo0006: two stories approved, waiting at the architecture review with an ADR.
+
+s-demo0001 to s-demo0004 use the single-story gate (submit_story) of older trails, to
+prove those still show.
 
 Agent, tool and model names are those of dev_team/agent.py. Standard library only, apart
 from feedback.store (also standard library).
@@ -23,7 +29,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from feedback.store import Decision, SqliteFeedbackStore
+from feedback.store import STAGES, Decision, SqliteFeedbackStore
 
 TRAIL_FORMAT = 2  # dev_team/audit_log.TRAIL_FORMAT; a test checks they match
 LITE, FLASH = "gemini-3.5-flash-lite", "gemini-3.5-flash-001"
@@ -453,6 +459,331 @@ def failed_run(start: datetime) -> Trail:
     return t
 
 
+CANCEL_SUMMARY = ("Pet owners can cancel an appointment, say why, and get a clear answer if it was already "
+                  "cancelled.")
+CANCEL_S1 = {"id": "S1", "title": "Cancel a booked appointment",
+             "user_story": "As a pet owner, I want to cancel my pet's appointment, so that the time is free "
+                           "for someone else.",
+             "acceptance_criteria": ["When I cancel a booked appointment, it shows as cancelled",
+                                     "The time I had booked can be booked again by someone else"],
+             "out_of_scope": "Refunds and reminders",
+             "technical_notes": "POST /appointments/{id}/cancel in app/routers/appointments.py sets "
+                                "status = 'cancelled'; the slot query skips cancelled rows."}
+CANCEL_S2A = {"id": "S2", "title": "Say why an appointment was cancelled",
+              "user_story": "As a pet owner, I want to give a reason when I cancel, so that the clinic "
+                            "knows why.",
+              "acceptance_criteria": ["When I cancel, I must type a reason",
+                                      "The reason is saved in the API"],
+              "out_of_scope": "Choosing from a list of reasons",
+              "technical_notes": "Add a cancel_reason column (nullable text)."}
+CANCEL_S2B = {**CANCEL_S2A,
+              "user_story": "As a pet owner, I want to say why I cancel if I wish, so that the clinic "
+                            "can see the reason on the appointment.",
+              "acceptance_criteria": ["When I cancel, I can type a reason, but I do not have to",
+                                      "The clinic sees my reason on the cancelled appointment"]}
+CANCEL_S3 = {"id": "S3", "title": "Cancelling twice gives a clear message",
+             "user_story": "As a pet owner, I want a clear message if the appointment is already "
+                           "cancelled, so that I know nothing more happened.",
+             "acceptance_criteria": ["When I cancel an appointment that is already cancelled, I am told "
+                                     "it was already cancelled",
+                                     "Nothing about the appointment changes"],
+             "out_of_scope": "Undoing a cancellation",
+             "technical_notes": "Answer 409 with a plain message when status is already 'cancelled'."}
+SENT_BACK_S2 = "The reason should be optional, and the clinic must see it on the appointment."
+CANCEL_TEST = "tests/test_cancel_appointment.py"
+# The 18 tests the repository had before this run, then the 6 this run added.
+OLD_CASES = ("test_list_appointments", "test_list_is_sorted_by_time", "test_get_appointment",
+             "test_get_missing_appointment_is_404", "test_book_appointment",
+             "test_book_needs_a_known_pet", "test_book_needs_a_known_vet",
+             "test_book_rejects_a_past_time", "test_book_rejects_a_taken_slot",
+             "test_reschedule_appointment", "test_reschedule_rejects_a_taken_slot",
+             "test_list_by_pet", "test_list_by_vet", "test_list_by_day",
+             "test_upcoming_for_pet", "test_upcoming_skips_past", "test_health",
+             "test_unknown_route_is_404")
+CANCEL_CASES = [*(f"tests/test_appointments.py::{name}" for name in OLD_CASES),
+                f"{CANCEL_TEST}::test_cancel_marks_it_cancelled",
+                f"{CANCEL_TEST}::test_cancelled_slot_can_be_booked_again",
+                f"{CANCEL_TEST}::test_reason_is_optional",
+                f"{CANCEL_TEST}::test_reason_is_shown_on_the_appointment",
+                f"{CANCEL_TEST}::test_cancel_twice_says_already_cancelled",
+                f"{CANCEL_TEST}::test_cancel_twice_changes_nothing"]
+CANCEL_DIFF = """diff --git a/app/routers/appointments.py b/app/routers/appointments.py
+--- a/app/routers/appointments.py
++++ b/app/routers/appointments.py
+@@ -40,3 +40,15 @@
++@router.post("/{appointment_id}/cancel", response_model=Appointment)
++def cancel(appointment_id: int, body: CancelRequest, db: Session = Depends(get_db)):
++    row = _get_or_404(db, appointment_id)
++    if row.status == "cancelled":
++        raise HTTPException(409, "This appointment is already cancelled.")
++    row.status, row.cancel_reason = "cancelled", body.reason
++    db.commit()
++    return row
+"""
+
+
+def _shown(feature_summary: str, stories: list[dict], locked=(), **extra) -> dict:
+    """A pending submit_stories result in the dev team's shape: the stories as the human
+    sees them, each with "locked"."""
+    return {"status": "pending", "feature_summary": feature_summary,
+            "stories": sorted(({**s, "locked": s["id"] in locked} for s in stories),
+                              key=lambda s: s["id"]), **extra}
+
+
+def _with_cases(result: dict, names: list[str]) -> dict:
+    """A run_tests result with every test case passed, as run_tests reports them."""
+    return {**result, "tests": {**result["tests"],
+                                "cases": [{"test": n, "outcome": "passed"} for n in names]}}
+
+
+def stories_run(start: datetime) -> Trail:
+    """Three stories: S2 sent back in round 1 and approved in round 2, S1 and S3 locked; no
+    design impact, approved at the architecture review; waiting at the PR gate with tests."""
+    t = Trail("s-demo0005", start)
+    t.add("run_start", 0, invocation="e-7a10",
+          task="Let pet owners cancel an appointment, give a reason, and be told clearly if it was "
+               "already cancelled.")
+    t.add("agent_start", 0.1, agent="dev_team")
+    t.agent("orchestrator", 16, [
+        lambda: t.model("orchestrator", 5800, 330),
+        lambda: t.tool("orchestrator", "create_branch", {"name": "agent/cancel-appointment"},
+                       {"status": "success", "branch": "agent/cancel-appointment"}),
+        lambda: t.model("orchestrator", 6400, 210,
+                        text="Plan: let owners cancel with an optional reason. Branch created."),
+    ])
+    t.add("agent_start", 0.1, agent="define_story")
+    first = {"feature_summary": CANCEL_SUMMARY, "stories": [CANCEL_S1, CANCEL_S2A, CANCEL_S3]}
+    refusal = {"status": "error", "message": "Write the stories in plain language for a product owner. "
+                                             "Found: S2: 'API'. Put technical detail in technical_notes."}
+    t.agent("code_analysis", 52, [
+        lambda: t.model("code_analysis", 9900, 560),
+        lambda: t.tool("code_analysis", "read_file", {"path": ROUTER}, {"status": "success", "lines": 41}),
+        lambda: t.tool("code_analysis", "submit_stories", first, refusal),
+        lambda: t.tool("code_analysis", "submit_stories", first, refusal),
+        lambda: t.model("code_analysis", 13900, 980, text=(
+            "I split the request into three small stories: cancel, give a reason, and cancelling twice. "
+            "Submitting them for review.")),
+        lambda: t.tool("code_analysis", "submit_stories", first,
+                       _shown(CANCEL_SUMMARY, first["stories"], story_round=1,
+                              message="Waiting for a human to review the stories.",
+                              plain_language_warnings=["S2: 'API'"])),
+    ])
+    t.add("agent_end", 0.1, agent="define_story", duration_ms=52300)
+    t.add("agent_end", 0.1, agent="dev_team", duration_ms=69000)
+    t.add("run_end", 0.1, invocation="e-7a10")
+    # Round 1: S1 and S3 approved, S2 sent back.
+    round_1 = [{"id": "S1", "decision": "approve", "comment": "", "edited": ""},
+               {"id": "S2", "decision": "send_back", "comment": SENT_BACK_S2, "edited": ""},
+               {"id": "S3", "decision": "approve", "comment": "", "edited": ""}]
+    t.add("run_start", 200, invocation="e-7b21", task="")
+    t.add("agent_start", 0.1, agent="dev_team")
+    t.add("agent_start", 0.1, agent="define_story")
+    t.agent("code_analysis", 40, [
+        lambda: t.tool("code_analysis", "submit_stories", first,
+                       {"status": "changes_requested", "message": f"Revise S2: {SENT_BACK_S2} "
+                                                                   "Then call submit_stories again."}),
+        lambda: t.add("human_decision", 0.05, agent="code_analysis", gate="story", confirmed=True,
+                      payload={"decisions": round_1, "comment": ""},
+                      stories=[{k: d[k] for k in ("id", "decision", "comment")} for d in round_1]),
+        lambda: t.model("code_analysis", 15200, 640, text=(
+            "S1 and S3 are approved. Revising S2: the reason becomes optional and shows on the "
+            "cancelled appointment.")),
+        lambda: t.tool("code_analysis", "submit_stories",
+                       {"feature_summary": CANCEL_SUMMARY, "stories": [CANCEL_S2B]},
+                       _shown(CANCEL_SUMMARY, [CANCEL_S1, CANCEL_S2B, CANCEL_S3], locked=("S1", "S3"),
+                              story_round=2, message="Waiting for a human to review the stories.",
+                              plain_language_warnings=[])),
+    ])
+    t.add("agent_end", 0.1, agent="define_story", duration_ms=40200)
+    t.add("agent_end", 0.1, agent="dev_team", duration_ms=40500)
+    t.add("run_end", 0.1, invocation="e-7b21")
+    # Round 2: S2 approved; then the architecture review.
+    round_2 = [{"id": "S2", "decision": "approve", "comment": "", "edited": ""}]
+    no_impact = {"design_impact": False,
+                 "summary": "No design impact: cancelling changes one router and adds one column. "
+                            "No new component, dependency or decision record."}
+    t.add("run_start", 150, invocation="e-7c32", task="")
+    t.add("agent_start", 0.1, agent="dev_team")
+    t.add("agent_start", 0.1, agent="define_story")
+    t.agent("code_analysis", 5, [
+        lambda: t.tool("code_analysis", "submit_stories",
+                       {"feature_summary": CANCEL_SUMMARY, "stories": [CANCEL_S2B]},
+                       {"status": "approved", "message": "3 stories approved."}),
+        lambda: t.add("human_decision", 0.05, agent="code_analysis", gate="story", confirmed=True,
+                      payload={"decisions": round_2, "comment": "Thanks, all three are clear now."},
+                      stories=[{k: d[k] for k in ("id", "decision", "comment")} for d in round_2]),
+    ])
+    t.add("agent_end", 0.1, agent="define_story", duration_ms=5200)
+    t.add("agent_start", 0.1, agent="define_design")
+    t.agent("architecture", 21, [
+        lambda: t.model("architecture", 8600, 280),
+        lambda: t.tool("architecture", "read_file", {"path": "docs/architecture.md"},
+                       {"status": "success", "lines": 88}),
+        lambda: t.model("architecture", 11000, 240, text=no_impact["summary"]),
+        lambda: t.tool("architecture", "submit_architecture", no_impact,
+                       {"status": "pending", "message": "Waiting for a human to review the design.",
+                        "files": [], "docs_diff": ""}),
+    ])
+    t.add("agent_end", 0.1, agent="define_design", duration_ms=21300)
+    t.add("agent_end", 0.1, agent="dev_team", duration_ms=27000)
+    t.add("run_end", 0.1, invocation="e-7c32")
+    # The design is approved; one build round; waiting at the PR gate.
+    t.add("run_start", 90, invocation="e-7d43", task="")
+    t.add("agent_start", 0.1, agent="dev_team")
+    t.add("agent_start", 0.1, agent="define_design")
+    t.agent("architecture", 3, [
+        lambda: t.tool("architecture", "submit_architecture", no_impact,
+                       {"status": "approved", "message": "Design approved."}),
+        lambda: t.add("human_decision", 0.05, agent="architecture", gate="architecture", confirmed=True,
+                      payload={"comment": "Agreed: no design change."}, design_impact=False, files=[]),
+    ])
+    t.add("agent_end", 0.1, agent="define_design", duration_ms=3200)
+    t.add("agent_start", 0.1, agent="build_and_verify")
+    t.agent("coding", 58, [
+        lambda: t.model("coding", 13200, 1240),
+        lambda: t.tool("coding", "edit_file", {"path": ROUTER, **EDIT},
+                       {"status": "success", "path": ROUTER}),
+        lambda: t.tool("coding", "edit_file", {"path": "app/models.py", **EDIT},
+                       {"status": "success", "path": "app/models.py"}),
+        lambda: t.tool("coding", "run_tests", {}, _tests("passed", 18, 0), seconds=6.3),
+    ])
+    t.agent("testing", 47, [
+        lambda: t.model("testing", 14100, 1460),
+        lambda: t.tool("testing", "create_file", {"path": CANCEL_TEST, "content": "..."},
+                       {"status": "success", "path": CANCEL_TEST}),
+        lambda: t.tool("testing", "run_tests", {}, _with_cases(_tests("passed", 24, 0), CANCEL_CASES),
+                       seconds=7.1),
+        lambda: t.model("testing", 15900, 300, text=(
+            f"Added {CANCEL_TEST}: two tests per story, one per criterion. All 24 tests pass.")),
+    ])
+    t.agent("code_review", 44, [
+        lambda: t.model("code_review", 18800, 620, model=FLASH),
+        lambda: t.tool("code_review", "show_changes", {}, {
+            "status": "success", "branch": "agent/cancel-appointment",
+            "new_files": [CANCEL_TEST, "docs/stories/s-demo0005.md"],
+            "files": [ROUTER, "app/models.py", CANCEL_TEST, "docs/stories/s-demo0005.md"],
+            "stat": " 4 files changed, 96 insertions(+), 2 deletions(-)", "diff": CANCEL_DIFF,
+            "truncated": False}),
+        lambda: t.tool("code_review", "run_tests", {}, _with_cases(_tests("passed", 24, 0), CANCEL_CASES),
+                       seconds=7.0),
+        lambda: t.tool("code_review", "approve_changes",
+                       {"summary": "Every criterion of S1 to S3 is tested."},
+                       {"status": "approved", "tests": _tests("passed", 24, 0)["tests"]}, seconds=7.2),
+        lambda: t.tool("code_review", "commit_and_open_pr",
+                       {"title": "Let owners cancel an appointment, with an optional reason",
+                        "body": "## S1: Cancel a booked appointment\nTests: test_cancel_marks_it_cancelled, "
+                                "test_cancelled_slot_can_be_booked_again\n\n## S2: Say why an appointment "
+                                "was cancelled\nTests: test_reason_is_optional, "
+                                "test_reason_is_shown_on_the_appointment\n\n## S3: Cancelling twice gives "
+                                "a clear message\nTests: test_cancel_twice_says_already_cancelled, "
+                                "test_cancel_twice_changes_nothing"},
+                       {"error": "This tool call requires confirmation, please approve or reject."}),
+    ])
+    t.add("agent_end", 0.1, agent="build_and_verify", duration_ms=150000)
+    t.add("agent_end", 0.1, agent="dev_team", duration_ms=154000)
+    t.add("run_end", 0.1, invocation="e-7d43")
+    return t
+
+
+REMIND_SUMMARY = "Owners get a reminder the day before their pet's appointment, and can turn it off."
+REMIND_STORIES = [
+    {"id": "S1", "title": "Reminder the day before",
+     "user_story": "As a pet owner, I want a reminder the day before my pet's appointment, so that I "
+                   "do not forget it.",
+     "acceptance_criteria": ["The day before a booked appointment, I get a reminder with its time",
+                             "A cancelled appointment sends no reminder"],
+     "out_of_scope": "Text messages; reminders for past appointments",
+     "technical_notes": "A daily job reads tomorrow's booked appointments and sends email through "
+                        "the existing mailer."},
+    {"id": "S2", "title": "Turn reminders off",
+     "user_story": "As a pet owner, I want to turn reminders off, so that I only get the messages I want.",
+     "acceptance_criteria": ["When I turn reminders off, I get no more reminders",
+                             "I can turn them on again later"],
+     "out_of_scope": "Choosing the reminder time",
+     "technical_notes": "Add owners.reminders_enabled (default true)."},
+]
+REMIND_ADR = "docs/adr/0004-appointment-reminders.md"
+REMIND_DOCS_DIFF = f"""diff --git a/{REMIND_ADR} b/{REMIND_ADR}
+new file mode 100644
+--- /dev/null
++++ b/{REMIND_ADR}
+@@ -0,0 +1,8 @@
++# 4. Appointment reminders run as a daily job
++
++## Decision
++A scheduled job runs once a day, reads tomorrow's booked appointments and sends one
++email per owner who has reminders on. It reuses the existing mailer.
++
++## Consequences
++The API gains a background job; it needs the mail settings at start-up.
+diff --git a/docs/architecture.md b/docs/architecture.md
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -30,1 +30,2 @@
+ ## Components
++- reminders: a daily job that emails owners the day before an appointment (ADR 4).
+"""
+
+
+def design_gate_run(start: datetime) -> Trail:
+    """Two stories approved in round 1; the architect wrote an ADR; waiting at the
+    architecture review."""
+    t = Trail("s-demo0006", start)
+    t.add("run_start", 0, invocation="e-8a10", task="Send owners a reminder the day before an appointment.")
+    t.add("agent_start", 0.1, agent="dev_team")
+    t.agent("orchestrator", 14, [
+        lambda: t.model("orchestrator", 5600, 300),
+        lambda: t.tool("orchestrator", "create_branch", {"name": "agent/appointment-reminders"},
+                       {"status": "success", "branch": "agent/appointment-reminders"}),
+    ])
+    t.add("agent_start", 0.1, agent="define_story")
+    proposal = {"feature_summary": REMIND_SUMMARY, "stories": REMIND_STORIES}
+    t.agent("code_analysis", 37, [
+        lambda: t.model("code_analysis", 9400, 720),
+        lambda: t.tool("code_analysis", "submit_stories", proposal,
+                       _shown(REMIND_SUMMARY, REMIND_STORIES, story_round=1,
+                              message="Waiting for a human to review the stories.",
+                              plain_language_warnings=[])),
+    ])
+    t.add("agent_end", 0.1, agent="define_story", duration_ms=37200)
+    t.add("agent_end", 0.1, agent="dev_team", duration_ms=52000)
+    t.add("run_end", 0.1, invocation="e-8a10")
+    approve_all = [{"id": s["id"], "decision": "approve", "comment": "", "edited": ""}
+                   for s in REMIND_STORIES]
+    impact = {"design_impact": True,
+              "summary": "Reminders need a scheduled job, a new component. I recorded the decision as "
+                         "ADR 4 and added the job to the components list."}
+    t.add("run_start", 120, invocation="e-8b21", task="")
+    t.add("agent_start", 0.1, agent="dev_team")
+    t.add("agent_start", 0.1, agent="define_story")
+    t.agent("code_analysis", 4, [
+        lambda: t.tool("code_analysis", "submit_stories", proposal,
+                       {"status": "approved", "message": "2 stories approved."}),
+        lambda: t.add("human_decision", 0.05, agent="code_analysis", gate="story", confirmed=True,
+                      payload={"decisions": approve_all, "comment": ""},
+                      stories=[{k: d[k] for k in ("id", "decision", "comment")} for d in approve_all]),
+    ])
+    t.add("agent_end", 0.1, agent="define_story", duration_ms=4200)
+    t.add("agent_start", 0.1, agent="define_design")
+    t.agent("architecture", 33, [
+        lambda: t.model("architecture", 9100, 420),
+        lambda: t.tool("architecture", "read_file", {"path": "docs/architecture.md"},
+                       {"status": "success", "lines": 88}),
+        lambda: t.tool("architecture", "write_doc", {"path": REMIND_ADR, "content": "..."},
+                       {"status": "success", "path": REMIND_ADR}),
+        lambda: t.tool("architecture", "write_doc", {"path": "docs/architecture.md", "content": "..."},
+                       {"status": "success", "path": "docs/architecture.md"}),
+        lambda: t.model("architecture", 12600, 260, text=impact["summary"]),
+        lambda: t.tool("architecture", "submit_architecture", impact,
+                       {"status": "pending", "message": "Waiting for a human to review the design.",
+                        "files": [REMIND_ADR, "docs/architecture.md"], "docs_diff": REMIND_DOCS_DIFF}),
+    ])
+    t.add("agent_end", 0.1, agent="define_design", duration_ms=33400)
+    t.add("agent_end", 0.1, agent="dev_team", duration_ms=38000)
+    t.add("run_end", 0.1, invocation="e-8b21")
+    return t
+
+
 def decisions(now: datetime) -> list[Decision]:
     """Feedback-store rows matching the trails, plus older ones so the table has history.
 
@@ -483,6 +814,19 @@ def decisions(now: datetime) -> list[Decision]:
                  created_at=at(timedelta(hours=1, minutes=10))),
         Decision(REPO, "story", "approved", "", "USER STORY: As a receptionist, I want pets listed ...",
                  "e-4f51", models, created_at=at(timedelta(minutes=40))),
+        *(Decision(REPO, "story", verdict, comment, f"{s['id']}: {s['title']}\n{s['user_story']}", "e-7b21",
+                   models, created_at=at(timedelta(minutes=30)))
+          for s, verdict, comment in ((CANCEL_S1, "approved", ""),
+                                      (CANCEL_S2A, "changes_requested", SENT_BACK_S2),
+                                      (CANCEL_S3, "approved", ""))),
+        Decision(REPO, "story", "approved", "Thanks, all three are clear now.",
+                 f"S2: {CANCEL_S2B['title']}\n{CANCEL_S2B['user_story']}", "e-7c32", models,
+                 created_at=at(timedelta(minutes=27))),
+        *(Decision(REPO, "story", "approved", "", f"{s['id']}: {s['title']}\n{s['user_story']}", "e-8b21",
+                   models, created_at=at(timedelta(minutes=17))) for s in REMIND_STORIES),
+        # The store accepts the architecture stage once feedback/store.py lists it.
+        *([Decision(REPO, "architecture", "approved", "Agreed: no design change.", "", "e-7d43", models,
+                    created_at=at(timedelta(minutes=25)))] if "architecture" in STAGES else []),
     ]
 
 
@@ -500,7 +844,9 @@ def build(folder: str | Path, now: datetime | None = None) -> dict:
     trails = [finished_run(now - timedelta(days=2, hours=2, minutes=10)),
               story_gate_run(now - timedelta(hours=1, minutes=16)),
               pr_gate_run(now - timedelta(minutes=48)),
-              failed_run(now - timedelta(days=1, hours=1, minutes=5))]
+              failed_run(now - timedelta(days=1, hours=1, minutes=5)),
+              stories_run(now - timedelta(minutes=36)),
+              design_gate_run(now - timedelta(minutes=20))]
     for trail in trails:
         trail.write(runs_dir)
     db = root / "feedback.db"

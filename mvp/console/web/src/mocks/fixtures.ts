@@ -1,4 +1,4 @@
-// Fixtures shaped like SPEC.md responses. Used only by tests.
+// Fixtures shaped like SPEC.md and REVIEW_GATES_SPEC.md responses. Used by tests.
 import type {
   FeedbackDecision,
   Gate,
@@ -51,6 +51,20 @@ export const runs: RunSummary[] = [
     gate: null,
   },
   {
+    id: "c0ffee00-4444-4aaa-8bbb-000000000004",
+    task: "Let visitors book a clinic appointment",
+    status: "waiting_design",
+    started_at: "2026-12-11T08:00:00Z",
+    ended_at: null,
+    duration_ms: 180_000,
+    tokens: { prompt: 40_000, output: 2_100 },
+    cost_usd: 0.012,
+    pr_url: null,
+    current_agent: "architecture",
+    tests: null,
+    gate: "architecture",
+  },
+  {
     id: "c0ffee00-3333-4aaa-8bbb-000000000003",
     task: "Translate the services page",
     status: "failed",
@@ -66,14 +80,123 @@ export const runs: RunSummary[] = [
   },
 ];
 
+/** A story gate as the new backend sends it: three stories, round 1 of 2. */
 export const storyGate: Gate = {
   kind: "story",
+  tool: "submit_stories",
   call_id: "adk-call-1",
+  round: 1,
+  max_rounds: 2,
+  can_send_back: true,
   story: {
+    feature_summary: "Visitors can reach the team through a contact page.",
+    stories: [
+      {
+        id: "S1",
+        title: "Contact page",
+        user_story: "As a visitor, I want a contact page so that I can reach the team.",
+        acceptance_criteria: ["A Contact link appears in the header", "The form has name, email and message fields"],
+        out_of_scope: "Spam protection",
+        technical_notes: "New contact.html; link it from the nav in index.html.",
+        locked: false,
+      },
+      {
+        id: "S2",
+        title: "Message is sent",
+        user_story: "As a visitor, I want my message sent to the team so that someone answers me.",
+        acceptance_criteria: ["After sending, the visitor sees a thank-you message"],
+        out_of_scope: "Replies by text message",
+        technical_notes: "POST /api/contact returns 201; mail via the existing mailer.",
+        locked: false,
+      },
+      {
+        id: "S3",
+        title: "Missing email",
+        user_story: "As a visitor, I want a clear message when I forget my email so that I can fix it.",
+        acceptance_criteria: ["Sending without an email shows 'Please add your email'"],
+        out_of_scope: "",
+        technical_notes: "",
+        locked: false,
+      },
+    ],
+    plain_language_warnings: ["S2: 'endpoint'"],
+    text: "S1: Contact page\nAs a visitor, I want a contact page so that I can reach the team.\n\nS2: Message is sent\n...\n\nS3: Missing email\n...",
     user_story: "As a visitor, I want a contact page so that I can reach the team.",
     acceptance_criteria: ["A Contact link appears in the header", "The form has name, email and message fields"],
     out_of_scope: "Spam protection",
-    text: "As a visitor, I want a contact page so that I can reach the team.\n\n1. A Contact link appears in the header\n2. The form has name, email and message fields",
+  },
+  architecture: null,
+  pr: null,
+};
+
+/** Round 2 of 2: S1 was approved in round 1 and is locked; nothing can be sent back. */
+export const storyGateRound2: Gate = {
+  ...storyGate,
+  call_id: "adk-call-3",
+  round: 2,
+  can_send_back: false,
+  story: {
+    ...storyGate.story!,
+    stories: storyGate.story!.stories!.map((s) => (s.id === "S1" ? { ...s, locked: true } : s)),
+    plain_language_warnings: [],
+  },
+};
+
+/** An old submit_story trail, as the new backend shows it: one story S1, no technical notes. */
+export const legacyStoryGate: Gate = {
+  kind: "story",
+  tool: "submit_story",
+  call_id: "adk-call-old",
+  round: 1,
+  max_rounds: 2,
+  can_send_back: true,
+  story: {
+    feature_summary: "",
+    stories: [
+      {
+        id: "S1",
+        title: "",
+        user_story: "As a visitor, I want a services page so that I can see what the clinic offers.",
+        acceptance_criteria: ["The page lists every service"],
+        out_of_scope: "Prices",
+        technical_notes: "",
+        locked: false,
+      },
+    ],
+    plain_language_warnings: [],
+    text: "As a visitor, I want a services page so that I can see what the clinic offers.\n\n1. The page lists every service",
+    user_story: "As a visitor, I want a services page so that I can see what the clinic offers.",
+    acceptance_criteria: ["The page lists every service"],
+    out_of_scope: "Prices",
+  },
+  architecture: null,
+  pr: null,
+};
+
+export const docsDiff = `diff --git a/docs/adr/0004-contact-form.md b/docs/adr/0004-contact-form.md
+new file mode 100644
+--- /dev/null
++++ b/docs/adr/0004-contact-form.md
+@@ -0,0 +1,5 @@
++# 4. Contact form sends mail through the existing mailer
++
++Status: proposed
++
++We reuse the mailer so no new service is added.
+`;
+
+export const architectureGate: Gate = {
+  kind: "architecture",
+  call_id: "adk-call-4",
+  round: 1,
+  max_rounds: 2,
+  can_send_back: true,
+  story: null,
+  architecture: {
+    design_impact: true,
+    summary: "The contact form reuses the existing mailer. One new decision record explains why no new service is added.",
+    files: ["docs/adr/0004-contact-form.md"],
+    docs_diff: docsDiff,
   },
   pr: null,
 };
@@ -81,8 +204,34 @@ export const storyGate: Gate = {
 export const prGate: Gate = {
   kind: "pr",
   call_id: "adk-call-2",
+  round: 1,
+  max_rounds: 3,
+  can_send_back: true,
   story: null,
-  pr: { title: "Add contact page", body: "Adds contact.html and a header link." },
+  architecture: null,
+  pr: {
+    title: "Add contact page",
+    body: "Adds contact.html and a header link.",
+    tests: {
+      latest: {
+        ts: "2026-12-11T09:40:00Z",
+        agent: "testing",
+        status: "failed",
+        total: 13,
+        passed: 11,
+        failed: 1,
+        skipped: 1,
+        failures: [{ test: "tests/test_contact.py::test_form", message: "AssertionError: form missing" }],
+        cases: [
+          { test: "tests/test_contact.py::test_link", outcome: "passed" },
+          { test: "tests/test_contact.py::test_form", outcome: "failed" },
+          { test: "tests/test_contact.py::test_spam", outcome: "skipped" },
+        ],
+      },
+      fresh: false,
+      new_test_files: ["tests/test_contact.py"],
+    },
+  },
 };
 
 export const diff = `diff --git a/contact.html b/contact.html
@@ -114,6 +263,7 @@ export const runDetail: RunDetailWire = {
     { key: "code_analysis", label: "Code analysis", state: "done", rounds: 1, duration_ms: 31_000 },
     { key: "story_gate", label: "Story review", state: "waiting", rounds: 1, duration_ms: null },
     { key: "architecture", label: "Architecture", state: "pending", rounds: 0, duration_ms: null },
+    { key: "design_gate", label: "Architecture review (you)", state: "pending", rounds: 0, duration_ms: null },
     { key: "coding", label: "Coding", state: "pending", rounds: 0, duration_ms: null },
     { key: "testing", label: "Testing", state: "pending", rounds: 0, duration_ms: null },
     { key: "code_review", label: "Code review", state: "pending", rounds: 0, duration_ms: null },
@@ -159,7 +309,7 @@ export const runDetail: RunDetailWire = {
     tools: {
       "code_analysis/read_file": { calls: 1, last_status: "success", active: false, last_args: "index.html", last_result: "<html>…", last_ts: "2026-12-11T09:30:04Z" },
       "code_analysis/list_files": { calls: 1, last_status: "error", active: false, last_args: "{}", last_result: "not found", last_ts: "2026-12-11T09:30:05Z" },
-      "code_analysis/submit_story": { calls: 1, last_status: "pending", active: false, last_args: "story", last_result: null, last_ts: "2026-12-11T09:30:06Z" },
+      "code_analysis/submit_stories": { calls: 1, last_status: "pending", active: false, last_args: "story", last_result: null, last_ts: "2026-12-11T09:30:06Z" },
     },
     active_agent: null,
     active_tool: null,
@@ -190,6 +340,8 @@ export const runDetail: RunDetailWire = {
       verdict: "pending",
       comment: null,
       final_text: null,
+      feature_summary: storyGate.story!.feature_summary,
+      stories: storyGate.story!.stories!.map((s) => ({ ...s, verdict: "pending", comment: null })),
     },
   ],
   decisions: [{ ts: "2026-12-11T09:32:00Z", gate: "story", verdict: "sent_back", comment: "Name the fields." }],
@@ -211,19 +363,77 @@ export const finishedDetail: RunDetailWire = {
   max_seq: 10,
 };
 
+/** A run waiting at the architecture review, with three stories decided one by one. */
+export const designDetail: RunDetailWire = {
+  ...runs[2],
+  gate: architectureGate,
+  stages: runDetail.stages.map((st) => ({
+    ...st,
+    state: st.key === "design_gate" ? ("waiting" as const) : ["orchestrator", "code_analysis", "story_gate", "architecture"].includes(st.key) ? ("done" as const) : ("pending" as const),
+    rounds: st.key === "story_gate" || st.key === "code_analysis" ? 2 : st.rounds,
+  })),
+  timeline: runDetail.timeline.slice(0, 3),
+  tests: [],
+  usage: runDetail.usage,
+  stories: [
+    {
+      version: 1,
+      proposed_at: "2026-12-11T08:01:00Z",
+      user_story: "As a patient, I want to book an appointment online.",
+      acceptance_criteria: ["I can pick a free slot"],
+      out_of_scope: "",
+      verdict: "sent_back",
+      comment: "S2 needs a plain wording.",
+      final_text: null,
+      feature_summary: "Patients book appointments online.",
+      stories: [
+        { id: "S1", title: "Pick a slot", user_story: "As a patient, I want to book an appointment online.", acceptance_criteria: ["I can pick a free slot"], out_of_scope: "", technical_notes: "", verdict: "approve", comment: null },
+        { id: "S2", title: "Confirmation", user_story: "As a patient, I want a 201 response.", acceptance_criteria: ["The endpoint returns 201"], out_of_scope: "", technical_notes: "", verdict: "send_back", comment: "Say it in plain words." },
+        { id: "S3", title: "Reminders", user_story: "As a patient, I want a reminder by text.", acceptance_criteria: ["A text arrives a day before"], out_of_scope: "", technical_notes: "", verdict: "drop", comment: "Not now." },
+      ],
+    },
+    {
+      version: 2,
+      proposed_at: "2026-12-11T08:03:00Z",
+      user_story: "As a patient, I want to book an appointment online.",
+      acceptance_criteria: ["I can pick a free slot"],
+      out_of_scope: "",
+      verdict: "approved",
+      comment: null,
+      final_text: null,
+      feature_summary: "Patients book appointments online.",
+      stories: [
+        { id: "S1", title: "Pick a slot", user_story: "As a patient, I want to book an appointment online.", acceptance_criteria: ["I can pick a free slot"], out_of_scope: "", technical_notes: "", locked: true, verdict: "approved", comment: null },
+        { id: "S2", title: "Confirmation", user_story: "As a patient, I want to see my booking confirmed so that I know it worked.", acceptance_criteria: ["After booking, I see the date and time"], out_of_scope: "", technical_notes: "POST /api/bookings returns 201.", verdict: "approved", comment: null },
+      ],
+    },
+  ],
+  decisions: [
+    { ts: "2026-12-11T08:02:00Z", gate: "story", verdict: "sent_back", comment: "S2 needs a plain wording." },
+    { ts: "2026-12-11T08:04:00Z", gate: "story", verdict: "approved", comment: null },
+  ],
+  changes: null,
+  messages: [],
+  max_seq: 3,
+};
+
 export const graph: TeamGraph = { ...FALLBACK_GRAPH, source: "live" };
 
-export const stories: StoryRow[] = runDetail.stories.map((s) => ({
-  run_id: runDetail.id,
-  task: runDetail.task,
-  version: s.version,
-  verdict: s.verdict,
-  user_story: s.user_story,
-  acceptance_criteria: s.acceptance_criteria,
-  out_of_scope: s.out_of_scope,
-  comment: s.comment,
-  proposed_at: s.proposed_at,
-}));
+export const stories: StoryRow[] = [runDetail, designDetail].flatMap((d) =>
+  d.stories.map((s) => ({
+    run_id: d.id,
+    task: d.task,
+    version: s.version,
+    verdict: s.verdict,
+    user_story: s.user_story,
+    acceptance_criteria: s.acceptance_criteria,
+    out_of_scope: s.out_of_scope,
+    comment: s.comment,
+    proposed_at: s.proposed_at,
+    stories: s.stories,
+    feature_summary: s.feature_summary,
+  })),
+);
 
 export const feedback: FeedbackDecision[] = [
   {
@@ -239,6 +449,34 @@ export const feedback: FeedbackDecision[] = [
     agent_models: {},
     commit: null,
     created_at: "2026-12-11T09:32:00Z",
+  },
+  {
+    id: 3,
+    repo: "sample_site",
+    stage: "architecture",
+    decision: "approved",
+    comment: "Good, keep the mailer.",
+    story: null,
+    run_id: "e-invocation-4",
+    session_id: designDetail.id,
+    task: designDetail.task,
+    agent_models: {},
+    commit: null,
+    created_at: "2026-12-11T08:06:00Z",
+  },
+  {
+    id: 4,
+    repo: "sample_site",
+    stage: "story",
+    decision: "changes_requested",
+    comment: "Say it in plain words.",
+    story: "S2: Confirmation\nAs a patient, I want a 201 response.",
+    run_id: "e-invocation-4",
+    session_id: designDetail.id,
+    task: designDetail.task,
+    agent_models: {},
+    commit: null,
+    created_at: "2026-12-11T08:02:00Z",
   },
   {
     id: 2,
@@ -280,6 +518,7 @@ export const routes: Record<string, unknown> = {
   "/api/runs": runs,
   [`/api/runs/${runDetail.id}`]: runDetail,
   [`/api/runs/${finishedDetail.id}`]: finishedDetail,
+  [`/api/runs/${designDetail.id}`]: designDetail,
   "/api/graph": graph,
   "/api/stories": stories,
   "/api/feedback": feedback,

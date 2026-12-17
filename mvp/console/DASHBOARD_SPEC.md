@@ -53,8 +53,10 @@ The team's real structure, from `dev_team.agent.root_agent`, walked at request t
 ```
 
 - `kind` is one of `sequential`, `loop`, `agent`, `tool`. `order` is the position among
-  siblings. Tool ids are `<agent>/<tool name>`. `gate` is `"story"` or `"pr"` on the two
-  gate tools (names as in `dev_team/audit.py` GATE_TOOLS), absent otherwise.
+  siblings. Tool ids are `<agent>/<tool name>`. `gate` is `"story"`, `"architecture"` or
+  `"pr"` on the gate tools (`submit_stories`, `submit_architecture`, `commit_and_open_pr`;
+  `submit_story` in older teams), absent otherwise. `define_design` is the design loop
+  around the architect (max 2).
 - Labels: agents and groups get a human label ("Code analysis", "Build loop"); tools
   keep their function name.
 - Import failure (no ADK, missing env) falls back to `STATIC_GRAPH` in topology.py,
@@ -76,12 +78,13 @@ Everything below is computed in `runs.py` (standard library), from the audit tra
     "active_agent": "code_analysis" | null,
     "active_tool": "code_analysis/read_file" | null,
     "loops": {"define_story": {"round": 1, "max_rounds": 2},
+              "define_design": {"round": 1, "max_rounds": 2},
               "build_and_verify": {"round": 2, "max_rounds": 3}}
   }
   ```
   `loops` is the source of round numbers: the round each loop is in, counted as the gates
-  count it (`gate_logic`: a story round is a Code Analysis turn, not counting the turn
-  resumed with a gate's answer; a build round is a Coding turn). The loop frames and the
+  count it (a story or design round is an opening of that gate; a build round is a Coding
+  turn; an older `submit_story` trail counts Code Analysis turns, not the resumed one). The loop frames and the
   gate card use it. An agent's `rounds` is its loop's round (so the drawer agrees with the
   frame), or its turns for an agent outside the loops; `turns` counts every
   `agent_start`, resumed turns included.

@@ -25,44 +25,47 @@ BUILD_ROUND = "build_round"
 # review's request for changes, or a human sending the PR back with a reason, starts
 # another; a send-back in the last round has no round left, so it stops the run instead.
 MAX_REVIEW_ROUNDS = 3
-# The number of the story round under way (1, 2, ...): how many Code Analysis turns have
-# started in this run, not counting a turn resumed after the story gate's answer.
+# Story rounds: how many times the story gate opened for a human in this run. Counted
+# when submit_stories opens the gate, not per Code Analysis turn: a send-back is often
+# revised inside the same turn, and counting turns left it in round 1 for ever.
 STORY_ROUND = "story_round"
-# Set while submit_story waits for a human. The next Code Analysis start is that paused turn
-# resuming with the answer, not a new round; the start clears it.
+# Set while submit_stories waits for a human; cleared when the answer comes back.
 STORY_ASKED = "story_asked"
-# Story rounds (Code Analysis + story gate): the story LoopAgent's max_iterations. A human
-# sending the story back with a comment starts another; a send-back in the last round has
-# no round left, so it stops the run instead.
+# The story LoopAgent's max_iterations, and the cap on story rounds. A send-back in the
+# last round has no round left: the stories sent back are dropped.
 MAX_STORY_ROUNDS = 2
 STORY_DIR = "docs/stories"
+# 1 to MAX_STORIES small stories per request.
+MAX_STORIES = 5
+# Times per story round that submit_stories refuses stories for technical wording. After
+# that it accepts them and shows the findings to the human as warnings.
+MAX_JARGON_REFUSALS = 2
+JARGON_REFUSALS = "jargon_refusals"
+# Every story approved so far (a list of story dicts). Approved stories are locked: a later
+# round puts them back with their approved text, whatever the agent sends.
+APPROVED_STORIES = "approved_stories"
+STORY_IDS_LOCKED = "story_ids_locked"
+# Stories a human dropped in this run. A later submit_stories leaves them out.
+STORY_IDS_DROPPED = "story_ids_dropped"
+# The architecture review: same shape as the story gate, one design per run.
+DESIGN_VERDICT = "design_verdict"
+DESIGN_FEEDBACK = "design_feedback"
+DESIGN_ROUND = "design_round"
+DESIGN_ASKED = "design_asked"
+APPROVED_DESIGN = "approved_design"
+MAX_DESIGN_ROUNDS = 2
+# The last run_tests result of the run, for the PR body's test section.
+LAST_TESTS = "last_tests"
+DESIGN_NOT_SUBMITTED = "The Architecture agent did not submit its design for review."
 
 # State keys that belong to one run. Cleared when a new run starts, so an approval left
 # in a reused session can never satisfy a gate in the next run.
 RUN_KEYS = (STORY_VERDICT, REVIEW_VERDICT, "story_feedback", "approved_story",
             "run_blocked", "lessons", PR_FEEDBACK, PR_SENT_BACK, BUILD_ROUND,
-            STORY_ROUND, STORY_ASKED)
-
-
-def story_outcome(confirmed: bool, payload, story: str) -> tuple[str, str, str]:
-    """Turn a human's answer at the story gate into (verdict, story, comment).
-
-    Approve as is, approve an edited story, send it back with a comment to revise, or
-    reject it with no comment to stop the run.
-
-    Args:
-        confirmed: whether the human approved.
-        payload: the dict the human sent back; may hold "comment" and "edited_story".
-        story: the story the agent proposed.
-    """
-    data = payload if isinstance(payload, dict) else {}
-    comment = str(data.get("comment") or "").strip()
-    edited = str(data.get("edited_story") or "").strip()
-    if confirmed:
-        return APPROVED, edited or story, comment
-    if comment:
-        return CHANGES_REQUESTED, story, comment
-    return REJECTED, story, comment
+            STORY_ROUND, STORY_ASKED, APPROVED_STORIES, STORY_IDS_LOCKED, STORY_IDS_DROPPED,
+            JARGON_REFUSALS,
+            DESIGN_VERDICT, DESIGN_FEEDBACK, DESIGN_ROUND, DESIGN_ASKED, APPROVED_DESIGN,
+            LAST_TESTS)
 
 
 def pr_outcome(confirmed: bool, payload) -> tuple[str, str]:
@@ -110,29 +113,6 @@ def pr_send_back_outcome(verdict: str, comment: str, build_round,
     return verdict, comment
 
 
-def story_send_back_outcome(verdict: str, comment: str, story_round,
-                            max_rounds: int = MAX_STORY_ROUNDS) -> tuple[str, str]:
-    """(verdict, comment) for a story-gate answer, given the story round it came in.
-
-    The story's twin of pr_send_back_outcome: a send-back in the last story round cannot be
-    revised (the story LoopAgent has no iterations left), so it is a rejection that keeps
-    the human's comment. Every other answer is returned unchanged.
-    """
-    return pr_send_back_outcome(verdict, comment, story_round, max_rounds)
-
-
-def next_story_round(story_round, resuming: bool) -> int:
-    """The story round once Code Analysis starts: the same round when the start is the
-    paused turn resuming with the gate's answer (state STORY_ASKED), else the next one.
-
-    Args:
-        story_round: state STORY_ROUND; anything but an int counts as no round yet.
-        resuming: whether the story gate was waiting for a human (STORY_ASKED).
-    """
-    done = story_round if isinstance(story_round, int) and not isinstance(story_round, bool) else 0
-    return done if resuming and done else done + 1
-
-
 def pr_state_updates(verdict: str, comment: str) -> dict:
     """The state changes a PR-gate verdict makes.
 
@@ -177,19 +157,301 @@ def format_story(user_story, acceptance_criteria, out_of_scope) -> str:
             f"OUT OF SCOPE: {scope or 'nothing stated'}")
 
 
-def blocked_reason(state: dict, needs_story: bool) -> str | None:
+def blocked_reason(state: dict, needs_story: bool, needs_design: bool = False) -> str | None:
     """Why a later agent must not run, or None if it may.
 
     Args:
         state: the session state.
         needs_story: True for every agent after the story gate.
+        needs_design: True for every agent after the architecture review.
     """
     if state.get("run_blocked"):
         return str(state["run_blocked"])
     if needs_story and state.get(STORY_VERDICT) != APPROVED:
         verdict = state.get(STORY_VERDICT) or "no decision"
-        return f"The user story was not approved ({verdict}), so no code may be changed."
+        return f"The user stories were not approved ({verdict}), so no code may be changed."
+    if needs_design and state.get(DESIGN_VERDICT) != APPROVED:
+        verdict = state.get(DESIGN_VERDICT) or "no decision"
+        return f"The design was not approved ({verdict}), so no code may be changed."
     return None
+
+
+# ---------- the architecture review ----------
+
+def design_outcome(confirmed: bool, payload, design_round,
+                   max_rounds: int = MAX_DESIGN_ROUNDS) -> tuple[str, str]:
+    """(verdict, comment) for a human's answer at the architecture review.
+
+    Approve; send back with a comment while a round is left; reject with no comment to
+    stop the run. A send-back in the last round is a rejection that keeps the comment.
+    """
+    verdict, comment = pr_outcome(confirmed, payload)
+    return pr_send_back_outcome(verdict, comment, design_round, max_rounds)
+
+
+def design_turn_end(state: dict) -> tuple[bool, str | None]:
+    """What happens when an Architecture turn ends: (end the design loop, run_blocked).
+
+    A turn paused for the human changes nothing. A turn that ends with no verdict never
+    called submit_architecture, so the run is blocked (unless it already was, or the
+    story was never approved). The loop goes on only after a send-back.
+    """
+    if state.get(DESIGN_ASKED):
+        return False, None
+    verdict = state.get(DESIGN_VERDICT)
+    blocked = None
+    if verdict is None and blocked_reason(state, needs_story=True) is None:
+        blocked = DESIGN_NOT_SUBMITTED
+    return verdict != CHANGES_REQUESTED, blocked
+
+
+# ---------- several small stories ----------
+
+STORY_FIELDS = ("id", "title", "user_story", "acceptance_criteria", "out_of_scope",
+                "technical_notes")
+_ID_NUMBER = re.compile(r"^S(\d+)$")
+
+
+def normalize_stories(stories) -> list[dict]:
+    """The agent's stories as plain dicts with every field, ids filled in ("S1", "S2", ...).
+
+    Accepts pydantic models or dicts, and a string or a list for any text field, because a
+    model may send either.
+    """
+    out = []
+    for item in stories or []:
+        data = item.model_dump() if hasattr(item, "model_dump") else item
+        data = data if isinstance(data, dict) else {"user_story": str(data)}
+        out.append({
+            "id": str(data.get("id") or "").strip().upper(),
+            "title": " ".join(_items(data.get("title"))),
+            "user_story": " ".join(_items(data.get("user_story"))),
+            "acceptance_criteria": _items(data.get("acceptance_criteria")),
+            "out_of_scope": "; ".join(_items(data.get("out_of_scope"))),
+            "technical_notes": "\n".join(_items(data.get("technical_notes"))),
+        })
+    used = {s["id"] for s in out if s["id"]}
+    n = 0
+    for story in out:
+        if not story["id"]:
+            n += 1
+            while f"S{n}" in used:
+                n += 1
+            story["id"] = f"S{n}"
+            used.add(story["id"])
+    return out
+
+
+def _id_key(story: dict) -> tuple:
+    m = _ID_NUMBER.match(story["id"])
+    return (0, int(m.group(1)), "") if m else (1, 0, story["id"])
+
+
+def apply_locks(stories: list[dict], locked: list[dict]) -> list[dict]:
+    """The stories with every locked (already approved) one put back as approved, added
+    back if the agent left it out. Each story gets "locked": bool. Sorted by id."""
+    by_id = {s["id"]: {**s, "locked": True} for s in locked or []}
+    merged = [by_id.pop(s["id"], None) or {**s, "locked": False} for s in stories]
+    return sorted([*merged, *by_id.values()], key=_id_key)
+
+
+def without_dropped(stories: list[dict], dropped) -> tuple[list[dict], list[str]]:
+    """(the stories without those a human dropped earlier in the run, the ids left out)."""
+    gone = {str(i).upper() for i in dropped or []}
+    return [s for s in stories if s["id"] not in gone], [s["id"] for s in stories if s["id"] in gone]
+
+
+def check_stories(stories: list[dict], max_stories: int = MAX_STORIES) -> str | None:
+    """Why this set of stories cannot go to a human, or None if it can."""
+    if stories and all(s.get("locked") for s in stories):
+        return ("Every story you sent was already approved, so there is nothing for a human "
+                "to decide. Send the stories that were sent back, revised, with their ids.")
+    if not 1 <= len(stories) <= max_stories:
+        return (f"Send 1 to {max_stories} stories, not {len(stories)}. Split or merge them "
+                "so each is small and independent.")
+    ids = [s["id"] for s in stories]
+    dupes = sorted({i for i in ids if ids.count(i) > 1})
+    if dupes:
+        return f"Each story needs its own id; repeated: {', '.join(dupes)}."
+    empty = [s["id"] for s in stories if not s["user_story"]]
+    if empty:
+        return f"Stories with no user_story: {', '.join(empty)}."
+    return None
+
+
+# A 3-digit number is a status code only when it is a common one or sits next to a status
+# word, and never when it is money, a quantity with a unit, or part of a larger number.
+_STATUS_CODES = {"200", "201", "204", "301", "302", "400", "401", "403", "404", "409", "422",
+                 "500", "502", "503"}
+_NUMBER = re.compile(r"(?<![\w.,$\u20ac\u00a3\u00a5\u20b9])[1-5]\d\d(?!\w|[.,]\d)")
+_STATUS_BEFORE = re.compile(r"\b(?:status|code|error|response|returns?|returned|http)\W{1,3}$",
+                            re.IGNORECASE)
+_STATUS_AFTER = re.compile(r"^\W{1,3}(?:status|code|error|response)\b", re.IGNORECASE)
+_UNIT_AFTER = re.compile(
+    r"^\s?(?:%|percent\b|ms\b|milliseconds?\b|s\b|secs?\b|seconds?\b|mins?\b|minutes?\b"
+    r"|hours?\b|days?\b|weeks?\b|months?\b|years?\b|kb\b|mb\b|gb\b|euros?\b|dollars?\b"
+    r"|pounds?\b|rupees?\b|eur\b|usd\b|gbp\b|inr\b)", re.IGNORECASE)
+_JARGON = (
+    re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE)\b"),
+    re.compile(r"\b(?:https?|status codes?|endpoints?|json|apis?|payloads?|query parameters?)\b",
+               re.IGNORECASE),
+    re.compile(r"`"),
+    re.compile(r"\b\w+\.(?:py|js|ts|json|md|yaml|yml|toml)\b"),
+    re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b"),
+    re.compile(r"\b[a-z]{2,}[A-Z][A-Za-z0-9]*\b"),  # camelCase, but not iPhone or eBay
+    re.compile(r"(?<![\w/])/[a-z0-9_{}-]+/[\w{}/-]*"),  # URL paths such as /pets/7
+)
+
+
+def _status_codes(text: str) -> list[str]:
+    """3-digit numbers that read as status codes."""
+    found = []
+    for m in _NUMBER.finditer(text):
+        before, after = text[:m.start()], text[m.end():]
+        if _UNIT_AFTER.match(after):
+            continue
+        if m.group(0) in _STATUS_CODES or _STATUS_BEFORE.search(before) or _STATUS_AFTER.match(after):
+            found.append(m.group(0))
+    return found
+
+
+def jargon(text: str) -> list[str]:
+    """Technical terms a product owner should not have to read, each once."""
+    text = str(text or "")
+    found = []
+    for term in [*(m.group(0) for pattern in _JARGON for m in pattern.finditer(text)),
+                 *_status_codes(text)]:
+        if term not in found:
+            found.append(term)
+    return found
+
+
+def stories_jargon(stories: list[dict]) -> list[str]:
+    """Findings like "S2: 'endpoint'" for every story that is not locked. Technical notes
+    are never checked: that is where technical detail belongs."""
+    findings = []
+    for s in stories:
+        if s.get("locked"):
+            continue
+        text = "\n".join([s["title"], s["user_story"], *s["acceptance_criteria"],
+                          s["out_of_scope"]])
+        findings += [f"{s['id']}: '{term}'" for term in jargon(text)]
+    return findings
+
+
+def format_stories(feature_summary: str, stories: list[dict]) -> str:
+    """Every story as one block of text: the gate's hint and, once approved, approved_story,
+    which the later agents read."""
+    blocks = [f"FEATURE: {str(feature_summary or '').strip() or 'not given'}"]
+    for s in stories:
+        block = f"{s['id']}: {s['title'] or 'untitled'}\n" + format_story(
+            s["user_story"], s["acceptance_criteria"], s["out_of_scope"])
+        if s.get("technical_notes"):
+            block += f"\nTECHNICAL NOTES: {s['technical_notes']}"
+        blocks.append(block)
+    return "\n\n".join(blocks)
+
+
+_DECISIONS = {"approve": "approve", "approved": "approve", "edit": "edit",
+              "send_back": "send_back", "sent_back": "send_back",
+              "changes_requested": "send_back", "drop": "drop", "dropped": "drop",
+              "reject": "drop", "rejected": "drop"}
+
+
+def _decision(answer: dict, last_round: bool) -> tuple[str, str, str]:
+    """(decision, comment, edited) for one story's answer, after the rules: no decision is
+    an approval, an empty edit is an approval, a last-round send-back is a drop. An unknown
+    decision word is never an approval: it is a send-back that says so."""
+    word = str(answer.get("decision") or "").strip()
+    decision = _DECISIONS.get(word.lower(), "send_back") if word else "approve"
+    comment = str(answer.get("comment") or "").strip()
+    if word and word.lower() not in _DECISIONS:
+        comment = "; ".join(x for x in (f"unrecognised decision '{word}'", comment) if x)
+    edited = str(answer.get("edited") or "").strip()
+    if decision == "edit" and not edited:
+        decision = "approve"
+    if decision == "send_back" and last_round:
+        decision = "drop"
+    return decision, comment, edited
+
+
+def stories_outcome(confirmed: bool, payload, stories: list[dict], story_round,
+                    max_rounds: int = MAX_STORY_ROUNDS) -> dict:
+    """Turn a human's answer at the story gate into {verdict, approved, sent_back, dropped,
+    comment, decisions}.
+
+    Args:
+        confirmed: False rejects the whole set and stops the run.
+        payload: {"decisions": [{"id", "decision", "comment", "edited"}], "comment"}. A
+            story with no decision is approved, so a plain confirmation approves all. An
+            unknown decision word is a send-back. "edit" with an empty "edited" is an
+            approval.
+        stories: from apply_locks; locked stories stay approved whatever the payload says.
+        story_round: the round this answer belongs to (state STORY_ROUND).
+        max_rounds: a send-back in this round has no round left: it becomes a drop.
+
+    approved holds story dicts (an edit replaces user_story and keeps the proposal as
+    proposed_user_story); sent_back holds {"id", "comment"}; dropped holds ids; decisions
+    holds {"id", "decision", "comment"} for each story the human decided on (not locked).
+    """
+    data = payload if isinstance(payload, dict) else {}
+    comment = str(data.get("comment") or "").strip()
+    if not confirmed:
+        return {"verdict": REJECTED, "approved": [], "sent_back": [],
+                "dropped": [s["id"] for s in stories], "comment": comment, "decisions": []}
+    answers = {}
+    for d in data.get("decisions") or []:
+        if isinstance(d, dict) and d.get("id"):
+            answers[str(d["id"]).strip().upper()] = d
+    last_round = not rounds_left(story_round, max_rounds)
+    approved, sent_back, dropped, decisions = [], [], [], []
+    for s in stories:
+        if s.get("locked"):
+            approved.append(s)
+            continue
+        decision, note, edited = _decision(answers.get(s["id"], {}), last_round)
+        decisions.append({"id": s["id"], "decision": decision, "comment": note})
+        if decision == "approve":
+            approved.append(s)
+        elif decision == "edit":
+            approved.append({**s, "user_story": edited, "proposed_user_story": s["user_story"]})
+        elif decision == "send_back":
+            sent_back.append({"id": s["id"], "comment": note})
+        else:
+            dropped.append(s["id"])
+    if sent_back:
+        verdict = CHANGES_REQUESTED
+    elif approved:
+        verdict = APPROVED
+    else:
+        verdict = REJECTED
+        comment = comment or "no story was approved"
+    return {"verdict": verdict, "approved": approved, "sent_back": sent_back,
+            "dropped": dropped, "comment": comment, "decisions": decisions}
+
+
+def format_test_section(result) -> str:
+    """The PR body's "## Test results" section, from the last run_tests result of the run.
+    Written by code, so the PR states what really ran."""
+    head = "## Test results\n\nFrom the last test run, written by the system.\n\n"
+    if not isinstance(result, dict) or not result.get("status"):
+        return head + "No tests were run in this run.\n"
+    lines = [f"- Result: {result['status']}"
+             + (f" (exit code {result['exit_code']})" if "exit_code" in result else "")]
+    tests = result.get("tests") if isinstance(result.get("tests"), dict) else {}
+    if "total" in tests:
+        lines.append(f"- Tests: {tests['total']} total, {tests.get('passed', 0)} passed, "
+                     f"{tests.get('failed', 0)} failed, {tests.get('skipped', 0)} skipped")
+        failures = tests.get("failures") or []
+        if failures:
+            lines.append("\nFailing tests:\n")
+            lines += [f"- `{f.get('test')}`: {str(f.get('message') or '').splitlines()[0][:200]}"
+                      if f.get("message") else f"- `{f.get('test')}`" for f in failures[:50]]
+    elif result.get("message"):
+        lines.append(f"- {result['message']}")
+    else:
+        lines.append("- This repository does not report individual tests.")
+    return head + "\n".join(lines) + "\n"
 
 
 def format_lessons(decisions: list) -> str:
@@ -216,37 +478,43 @@ def story_file_path(session_id: str) -> str:
     return f"{STORY_DIR}/{name}.md"
 
 
-def format_story_file(story: dict, *, session_id: str, run_id: str, approved_at: datetime,
-                      edited_story: str = "") -> str:
-    """The approved story as a Markdown file, committed to the target repo with the change.
+def format_story_file(feature_summary: str, stories: list[dict], *, session_id: str,
+                      run_id: str, approved_at: datetime) -> str:
+    """The approved stories as a Markdown file, committed to the target repo with the change.
 
     Args:
-        story: submit_story's arguments as Code Analysis sent them: user_story,
-            acceptance_criteria, out_of_scope; a string or a list for each, like format_story.
+        feature_summary: what the stories add up to.
+        stories: the approved story dicts (stories_outcome's "approved"). An edited one has
+            proposed_user_story: the human's text is the story of record, the proposal is
+            kept below it.
         session_id: the ADK session the run belongs to.
         run_id: the invocation id, the same run id the feedback store keeps.
         approved_at: when the human approved; written in UTC.
-        edited_story: the human's edited story, if they edited it. It is then the story
-            of record, and the proposal is kept below it for reference.
     """
     when = approved_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    edited = str(edited_story or "").strip()
-    text = " ".join(_items(story.get("user_story"))) or "not given"
-    criteria = "\n".join(f"- {c}" for c in _items(story.get("acceptance_criteria"))) or "- none given"
-    scope = "\n".join(f"- {s}" for s in _items(story.get("out_of_scope"))) or "- nothing stated"
-    h = "###" if edited else "##"
-    proposal = (f"{h} User story\n\n{text}\n\n{h} Acceptance criteria\n\n{criteria}\n\n"
-                f"{h} Out of scope\n\n{scope}\n")
-    head = (f"# User story for session {session_id}\n\n"
-            "Approved by a human at the story gate of the AI SDLC dev team. Written by the "
-            "system, not by an agent.\n\n"
-            f"- Approved at: {when}\n"
-            f"- Run id: {run_id}\n"
-            f"- Session id: {session_id}\n"
-            f"- Edited by the human: {'yes' if edited else 'no'}\n\n")
-    if not edited:
-        return head + proposal
-    # The edit is free text; a fence keeps it verbatim whatever Markdown it holds.
-    fence = "~~~~" if "```" in edited else "```"
-    return (head + f"## Approved story (edited by the human)\n\n{fence}text\n{edited}\n"
-            f"{fence}\n\n## As proposed by Code Analysis\n\n{proposal}")
+    parts = [f"# User stories for session {session_id}\n\n"
+             "Approved by a human at the story gate of the AI SDLC dev team. Written by the "
+             "system, not by an agent.\n\n"
+             f"- Approved at: {when}\n- Run id: {run_id}\n- Session id: {session_id}\n"
+             f"- Stories: {', '.join(s['id'] for s in stories) or 'none'}\n\n"
+             f"## Feature\n\n{str(feature_summary or '').strip() or 'not given'}\n"]
+    for s in stories:
+        text = " ".join(_items(s.get("user_story"))) or "not given"
+        criteria = "\n".join(f"- {c}" for c in _items(s.get("acceptance_criteria"))) \
+            or "- none given"
+        scope = "\n".join(f"- {x}" for x in _items(s.get("out_of_scope"))) or "- nothing stated"
+        proposed = str(s.get("proposed_user_story") or "").strip()
+        block = f"\n## {s.get('id')}: {s.get('title') or 'untitled'}\n\n"
+        if proposed:
+            # The edit is free text; a fence keeps it verbatim whatever Markdown it holds.
+            text = str(s.get("user_story") or "").strip() or "not given"
+            fence = "~~~~" if "```" in text else "```"
+            block += (f"### User story (edited by the human)\n\n{fence}text\n{text}\n{fence}\n\n"
+                      f"As proposed by Code Analysis: {proposed}\n\n")
+        else:
+            block += f"### User story\n\n{text}\n\n"
+        block += (f"### Acceptance criteria\n\n{criteria}\n\n### Out of scope\n\n{scope}\n\n"
+                  "### Technical notes (for developers)\n\n"
+                  f"{str(s.get('technical_notes') or '').strip() or 'none'}\n")
+        parts.append(block)
+    return "".join(parts)

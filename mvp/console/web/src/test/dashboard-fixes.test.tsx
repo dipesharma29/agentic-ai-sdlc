@@ -19,10 +19,12 @@ import {
   layoutGraph,
   readChipLabel,
   readChipName,
+  READABLE_ZOOM,
+  readableViewport,
 } from "../graph";
 import { agentFacts } from "../components/TeamGraph";
 import { ReplayLoader } from "../replay";
-import { failureCard, plainReason } from "../stream";
+import { driveErrorText, failureCard, plainReason } from "../stream";
 
 class RO {
   observe() {}
@@ -116,13 +118,31 @@ describe("layout choice", () => {
     expect(bestLayout(FALLBACK_GRAPH, 900, 520).agents[0].beside).toBe(true);
   });
 
-  it("shows the team bigger at the projector size than the tall layout did", () => {
-    // the 1280x720 graph pane with the 1280-1439 grid
+  it("at the projector size, picks a layout that fits the pane's width at 100%", () => {
+    // the 1280x720 graph pane with the 1280-1439 grid: no layout fits at 100%, so the one
+    // that only needs to scroll down wins (text stays 12px)
     const [w, h] = [432, 570];
-    const tall = fitZoom(layoutGraph(FALLBACK_GRAPH, BELOW), w, h - FIT_TOP);
-    const best = fitZoom(bestLayout(FALLBACK_GRAPH, w, h), w, h - FIT_TOP);
-    expect(tall).toBeLessThan(0.62);
-    expect(best).toBeGreaterThan(0.72);
+    const best = bestLayout(FALLBACK_GRAPH, w, h);
+    expect(fitZoom(best, w, h - FIT_TOP)).toBeLessThan(READABLE_ZOOM);
+    expect(best.width * READABLE_ZOOM).toBeLessThanOrEqual(w);
+    expect(best).toEqual(layoutGraph(FALLBACK_GRAPH, BELOW));
+  });
+
+  it("opens the graph at a readable zoom, centred on the current node", () => {
+    const [w, h] = [432, 570];
+    const l = bestLayout(FALLBACK_GRAPH, w, h);
+    const pr = l.gates.find((g) => g.gate === "pr")!;
+    const v = readableViewport(l, w, h, pr);
+    expect(v.zoom).toBeGreaterThanOrEqual(READABLE_ZOOM);
+    // the PR gate is in view
+    expect(v.y + pr.y * v.zoom).toBeGreaterThanOrEqual(FIT_TOP);
+    expect(v.y + (pr.y + pr.h) * v.zoom).toBeLessThanOrEqual(h);
+    // the view never scrolls past the layout box
+    expect(v.y + l.height * v.zoom).toBeGreaterThanOrEqual(h - 8 - 0.01);
+    // with no focus it starts at the top
+    expect(readableViewport(l, w, h).y).toBe(FIT_TOP + 8);
+    // a pane big enough is the plain fit, centred
+    expect(readableViewport(l, 4000, 4000)).toEqual(fitViewport(l, 4000, 4000));
   });
 
   it("puts chips beside the label without overlapping it", () => {
@@ -268,5 +288,28 @@ describe("dashboard page", () => {
     const card = await screen.findByRole("region", { name: "Run stopped" }, { timeout: 4000 });
     expect(within(card).getByText("Run failed in Coding")).toBeTruthy();
     expect(within(card).getByText(/overloaded \(503\)/)).toBeTruthy();
+  });
+});
+
+describe("drive error", () => {
+  it("says an ADK refusal in plain words, not as a model overload", () => {
+    const raw = 'ADK answered 503 for /run_sse: {"detail": "stub: answers are not accepted"}';
+    expect(driveErrorText(raw)).toBe("The dev team service did not accept the answer. Try again, or check the dev team service.");
+    expect(driveErrorText("ADK unreachable at http://x: refused")).toMatch(/could not be reached/);
+    expect(driveErrorText("503 UNAVAILABLE")).toBe(plainReason("503 UNAVAILABLE"));
+    expect(driveErrorText(null)).toBe("");
+  });
+
+  it("shows the plain sentence in the run header, the raw error under Details", async () => {
+    const raw = 'ADK answered 503 for /run_sse: {"detail": "stub"}';
+    installFetch({ [`/api/runs/${runDetail.id}`]: { ...runDetail, last_error: raw } });
+    render(
+      <MemoryRouter initialEntries={[`/runs/${runDetail.id}`]}>
+        <App />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/did not accept the answer/)).toBeTruthy();
+    expect(screen.getByText("Details")).toBeTruthy();
+    expect(screen.getByText(raw)).toBeTruthy();
   });
 });

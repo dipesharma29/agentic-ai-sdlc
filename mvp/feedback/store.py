@@ -1,7 +1,8 @@
 """Where developer decisions are kept, and how past ones are found again.
 
-A *decision* is a human's verdict at an approval gate: the generated user story
-(``stage="story"``) or the pull request (``stage="pr"``), with an optional comment.
+A *decision* is a human's verdict at an approval gate: a generated user story
+(``stage="story"``), the design (``stage="architecture"``) or the pull request
+(``stage="pr"``), with an optional comment.
 Later runs call ``recent`` to pull the lessons that look relevant to the new task.
 
 The layout is chosen so a move to Firestore is an adapter plus an export, not a
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Protocol
 
 SCHEMA_VERSION = 1
-STAGES = ("story", "pr")
+STAGES = ("story", "architecture", "pr")
 DECISIONS = ("approved", "rejected", "changes_requested")
 
 # Fields stored in the JSON ``data`` column. Everything else is a column of its own.

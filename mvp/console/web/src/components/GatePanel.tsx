@@ -1,7 +1,12 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ApiError, api, type Changes, type Gate, type GateAction, type GateAnswer } from "../api";
-import { ACTION_LABELS, NO_ROUND_LEFT_MESSAGE, buildGateAnswer, canSendBack, roundLabel, sentMessage } from "../gate";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { ApiError, api, type Changes, type Gate, type GateAction, type GateAnswer, type PrTests } from "../api";
+import { ACTION_LABELS, GATE_TITLE, NO_ROUND_LEFT_MESSAGE, buildGateAnswer, canSendBack, roundLabel, sentMessage } from "../gate";
+import { parseDiff } from "../diff";
+import { useLeaveWarning } from "../hooks";
 import { DiffView } from "./DiffView";
+import { FailureMessage } from "./Panels";
+import { StoryReview } from "./StoryReview";
+import { Chevron } from "./ui";
 
 export interface GatePanelProps {
   runId: string;
@@ -38,7 +43,25 @@ export function submitErrorText(e: unknown): string {
   return `Could not send the answer: ${msg}`;
 }
 
-export function GatePanel({
+export function GatePanel(props: GatePanelProps) {
+  const { runId, gate, onAnswered, onConflict, disabledReason = null, submit = api.answerGate } = props;
+  if (gate.kind === "story") {
+    return (
+      <StoryReview
+        runId={runId}
+        gate={gate}
+        onAnswered={onAnswered}
+        onConflict={onConflict}
+        disabledReason={disabledReason}
+        submit={submit}
+      />
+    );
+  }
+  return <AnswerPanel {...props} />;
+}
+
+/** The architecture and PR reviews: one answer for the whole gate. */
+function AnswerPanel({
   runId,
   gate,
   changes,
@@ -49,34 +72,21 @@ export function GatePanel({
 }: GatePanelProps) {
   const id = useId();
   const [comment, setComment] = useState("");
-  const [editing, setEditing] = useState(false);
-  const [edited, setEdited] = useState("");
   const [confirmReject, setConfirmReject] = useState(false);
   const [sending, setSending] = useState<GateAction | null>(null);
   const [sent, setSent] = useState<GateAction | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
-  const [editError, setEditError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
-  const editRef = useRef<HTMLTextAreaElement>(null);
   const rejectRef = useRef<HTMLButtonElement>(null);
   const labels = ACTION_LABELS[gate.kind];
   const locked = disabledReason != null;
   const sendBackAllowed = canSendBack(gate);
   const round = roundLabel(gate);
 
-  // Warn before leaving with an unsent comment or edited story.
-  const dirty = sent === null && (comment.trim() !== "" || (editing && edited.trim() !== ""));
-  useEffect(() => {
-    if (!dirty) return;
-    const onLeave = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onLeave);
-    return () => window.removeEventListener("beforeunload", onLeave);
-  }, [dirty]);
-  const title = gate.kind === "story" ? "Story review: waiting for you" : "PR review: waiting for you";
+  // Warn before leaving with an unsent comment.
+  useLeaveWarning(sent === null && comment.trim() !== "");
+  const title = GATE_TITLE[gate.kind];
 
   if (sent) {
     return (
@@ -89,16 +99,12 @@ export function GatePanel({
   const send = async (action: GateAction) => {
     setSubmitError(null);
     setCommentError(null);
-    setEditError(null);
     if (locked) return;
-    const v = buildGateAnswer(gate.kind, action, { comment, editedStory: edited, callId: gate.call_id ?? undefined });
+    const v = buildGateAnswer(gate.kind, action, { comment, callId: gate.call_id ?? undefined });
     if (!v.ok) {
       if (v.field === "comment") {
         setCommentError(v.message);
         commentRef.current?.focus();
-      } else if (v.field === "edited_story") {
-        setEditError(v.message);
-        editRef.current?.focus();
       } else {
         setSubmitError(v.message);
       }
@@ -125,16 +131,6 @@ export function GatePanel({
   const commentHelpId = `${id}-comment-help`;
   const commentErrId = `${id}-comment-err`;
 
-  const startEdit = () => {
-    setEdited(gate.story?.text || storyToText(gate));
-    setEditError(null);
-    setCommentError(null);
-    setSubmitError(null);
-    setEditing(true);
-    setConfirmReject(false);
-    requestAnimationFrame(() => editRef.current?.focus());
-  };
-
   const cancelReject = () => {
     setConfirmReject(false);
     requestAnimationFrame(() => rejectRef.current?.focus());
@@ -159,37 +155,7 @@ export function GatePanel({
       </header>
       <div className="gate-body">
         <div className="gate-main">
-          {gate.kind === "story" ? (
-            editing ? (
-              <div className="field prose">
-                <label className="label" htmlFor={`${id}-edit`}>
-                  Edited story
-                </label>
-                <textarea
-                  id={`${id}-edit`}
-                  ref={editRef}
-                  className="textarea tall"
-                  rows={10}
-                  value={edited}
-                  onChange={(e) => {
-                    setEdited(e.target.value);
-                    if (editError) setEditError(null);
-                  }}
-                  aria-invalid={editError ? true : undefined}
-                  aria-describedby={editError ? `${id}-edit-err` : undefined}
-                />
-                {editError ? (
-                  <p id={`${id}-edit-err`} className="field-error" role="alert">
-                    {editError}
-                  </p>
-                ) : null}
-              </div>
-            ) : (
-              <StoryBlock gate={gate} />
-            )
-          ) : (
-            <PrBlock gate={gate} changes={changes} />
-          )}
+          {gate.kind === "architecture" ? <ArchitectureBlock gate={gate} /> : <PrBlock gate={gate} changes={changes} />}
         </div>
 
         <div className="gate-side">
@@ -216,8 +182,8 @@ export function GatePanel({
               placeholder={
                 !sendBackAllowed
                   ? "Feedback for the record (optional)…"
-                  : gate.kind === "story"
-                    ? "What should change in the story…"
+                  : gate.kind === "architecture"
+                    ? "What should change in the design…"
                     : "What should Coding change…"
               }
               onChange={(e) => {
@@ -238,17 +204,7 @@ export function GatePanel({
           </div>
 
           <div className="gate-actions">
-            {editing ? (
-              <>
-                <button type="button" className="btn btn-lg btn-primary" disabled={busy} onClick={() => void send("edit")}>
-                  {btnLabel("edit", "Save and approve")}
-                </button>
-                <button type="button" className="btn btn-lg btn-ghost" disabled={sending !== null} onClick={() => setEditing(false)}>
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <>
+            <>
                 <button
                   type="button"
                   className="btn btn-lg btn-primary"
@@ -257,11 +213,6 @@ export function GatePanel({
                 >
                   {btnLabel("approve", labels.approve!)}
                 </button>
-                {gate.kind === "story" ? (
-                  <button type="button" className="btn btn-lg btn-secondary" disabled={busy} onClick={startEdit}>
-                    {labels.edit}
-                  </button>
-                ) : null}
                 {sendBackAllowed ? (
                   <button
                     type="button"
@@ -318,8 +269,7 @@ export function GatePanel({
                     </button>
                   </span>
                 )}
-              </>
-            )}
+            </>
           </div>
           {submitError ? (
             <p className="field-error" role="alert">
@@ -330,15 +280,6 @@ export function GatePanel({
       </div>
     </section>
   );
-}
-
-function storyToText(gate: Gate): string {
-  const s = gate.story;
-  if (!s) return "";
-  const lines = [s.user_story, "", "Acceptance criteria:"];
-  s.acceptance_criteria.forEach((c, i) => lines.push(`${i + 1}. ${c}`));
-  if (s.out_of_scope) lines.push("", `Out of scope: ${s.out_of_scope}`);
-  return lines.join("\n");
 }
 
 export function StoryBody({
@@ -381,25 +322,12 @@ export function StoryBody({
   );
 }
 
-function StoryBlock({ gate }: { gate: Gate }) {
-  const s = gate.story;
-  if (!s) return <p className="note">The story text is not available. Check the Timeline tab.</p>;
-  return (
-    <StoryBody
-      user_story={s.user_story}
-      acceptance_criteria={s.acceptance_criteria ?? []}
-      out_of_scope={s.out_of_scope}
-      fallback={s.text}
-    />
-  );
-}
-
 function PrBlock({ gate, changes }: { gate: Gate; changes: Changes | null }) {
   const [more, setMore] = useState(false);
   const body = gate.pr?.body ?? "";
   const long = body.split("\n").length > 12 || body.length > 1200;
   return (
-    <div style={{ display: "grid", gap: 20 }}>
+    <div className="pr-block">
       {gate.pr ? (
         <div className="prose" style={{ display: "grid", gap: 8 }}>
           <p className="pr-title">{gate.pr.title}</p>
@@ -416,7 +344,7 @@ function PrBlock({ gate, changes }: { gate: Gate; changes: Changes | null }) {
         </div>
       ) : null}
       {changes ? (
-        <div style={{ display: "grid", gap: 8 }}>
+        <div className="pr-changes">
           {changes.branch ? (
             <p className="meta-row" style={{ marginTop: 0 }}>
               <span>
@@ -424,12 +352,126 @@ function PrBlock({ gate, changes }: { gate: Gate; changes: Changes | null }) {
               </span>
             </p>
           ) : null}
+          {gate.pr?.tests !== undefined ? <TestsBlock tests={gate.pr.tests ?? null} /> : null}
           {/* files open when there are 3 or fewer (DESIGN.md, Diff view); the buttons sit beside, not below */}
           <DiffView diff={changes.diff} newFiles={changes.new_files} truncated={changes.truncated} />
         </div>
       ) : (
-        <p className="note">No change summary was recorded for this run.</p>
+        <>
+          {gate.pr?.tests !== undefined ? <TestsBlock tests={gate.pr.tests ?? null} /> : null}
+          <p className="note">No change summary was recorded for this run.</p>
+        </>
       )}
+    </div>
+  );
+}
+
+const OUTCOME_WORD: Record<string, string> = { passed: "Passed", failed: "Failed", skipped: "Skipped" };
+
+/** The latest test results at the PR review (REVIEW_GATES_SPEC "PR review panel"). */
+export function TestsBlock({ tests }: { tests: PrTests | null }) {
+  const latest = tests?.latest ?? null;
+  const newFiles = tests?.new_test_files ?? [];
+  const cases = latest?.cases ?? [];
+  return (
+    <section className="pr-tests" aria-label="Tests">
+      <h3>Tests</h3>
+      {!latest ? (
+        <p className="note">No tests ran in this run.</p>
+      ) : (
+        <>
+          {latest.total != null ? (
+            <p className="sum">
+              {latest.passed ?? 0} passed,{" "}
+              <span className={(latest.failed ?? 0) > 0 ? "danger-num" : undefined}>{latest.failed ?? 0} failed</span>,{" "}
+              {latest.skipped ?? 0} skipped
+            </p>
+          ) : (
+            <p className="sum">Status: {latest.status || "unknown"}</p>
+          )}
+          {tests?.fresh === false ? (
+            <p className="tests-stale">Code changed after the last test run</p>
+          ) : (
+            <p className="note">Ran after the last change</p>
+          )}
+          {latest.failures.length > 0 ? (
+            <ul className="failures">
+              {latest.failures.map((f, i) => (
+                <li key={i}>
+                  <div className="name">{f.test}</div>
+                  {f.message ? <FailureMessage text={f.message} /> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      )}
+      {newFiles.length > 0 ? (
+        <div className="part">
+          <h4>New test files</h4>
+          <ul className="file-list">
+            {newFiles.map((f) => (
+              <li key={f} className="mono">
+                {f}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {cases.length > 0 ? (
+        <details className="earlier test-cases">
+          <summary>
+            <Chevron /> All {cases.length} test {cases.length === 1 ? "case" : "cases"}
+          </summary>
+          <ul className="case-list reveal">
+            {cases.map((c, i) => (
+              <li key={`${c.test}-${i}`} className={`case-${c.outcome}`}>
+                <span className="case-outcome">{OUTCOME_WORD[c.outcome] ?? c.outcome}</span>
+                <span className="mono case-name">{c.test}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
+/** The architecture review: impact, summary, files and the document diff. */
+function ArchitectureBlock({ gate }: { gate: Gate }) {
+  const a = gate.architecture;
+  if (!a) return <p className="note">The design summary is not available. Check the Timeline tab.</p>;
+  const diff = a.docs_diff ?? "";
+  const parsed = parseDiff(diff).length > 0;
+  return (
+    <div className="arch-block">
+      <p>
+        <span className="badge badge-neutral">{a.design_impact ? "Design changes" : "No design impact"}</span>
+      </p>
+      <div className="part prose">
+        <h3>Summary</h3>
+        <p className="story-text">{a.summary || "-"}</p>
+      </div>
+      <div className="part">
+        <h3>Files changed</h3>
+        {a.files.length > 0 ? (
+          <ul className="file-list">
+            {a.files.map((f) => (
+              <li key={f} className="mono">
+                {f}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="note">No documents changed.</p>
+        )}
+      </div>
+      {diff.trim() ? (
+        <div className="part">
+          <h3>Document changes</h3>
+          {parsed ? <DiffView diff={diff} /> : <pre className="codeblock">{diff}</pre>}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef } from "react";
-import type { RunDetail, TeamGraph } from "../api";
+import type { GateKind, RunDetail, TeamGraph } from "../api";
 import { agentLabel, formatClock, isoTitle } from "../format";
 import { GATE_LABEL, agentState, gateState, graphStateOf, layoutGraph, type NodeState } from "../graph";
 import { ADK_DOWN_MESSAGE, GatePanel, TRAIL_ONLY_MESSAGE } from "./GatePanel";
-import { agentFacts, gateMeta, shortModel } from "./TeamGraph";
+import { AGENT_PAUSED, agentFacts, gateMeta, shortModel } from "./TeamGraph";
 import { Chevron } from "./ui";
 
 export const REPLAY_GATE_MESSAGE = "You are looking at a replay. Leave the replay (Live) to answer this gate.";
@@ -72,7 +72,14 @@ export function NodeDrawer({ nodeId, graph, run, replaying, adkDown, onClose, on
             {title}
           </h2>
           {gateOpen ? null : (
-            <p className={`drawer-state tg-word-${state}`}>{gate ? gateMeta(state, run, gate.gate) : STATE_TEXT[state]}</p>
+            gate ? (
+              <p className={`drawer-state tg-word-${state}`}>{gateMeta(state, run, gate.gate)}</p>
+            ) : (
+              // an agent waits on its gate: neutral, amber is the gate's alone
+              <p className={`drawer-state tg-word-${state === "waiting" ? "paused" : state}`}>
+                {state === "waiting" ? AGENT_PAUSED : STATE_TEXT[state]}
+              </p>
+            )
           )}
         </div>
         <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -198,7 +205,7 @@ function AgentBody({ id, model, run }: { id: string; model: string | null; run: 
   );
 }
 
-function GateHistory({ gate, run }: { gate: "story" | "pr"; run: RunDetail | null | undefined }) {
+function GateHistory({ gate, run }: { gate: GateKind; run: RunDetail | null | undefined }) {
   const decisions = (run?.decisions ?? []).filter((d) => d.gate === gate);
   const verdict: Record<string, string> = {
     approved: "Approved",

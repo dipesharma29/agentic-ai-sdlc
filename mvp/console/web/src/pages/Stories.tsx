@@ -3,8 +3,7 @@ import { Link } from "react-router-dom";
 import { api, type StoryRow, type StoryVersion } from "../api";
 import { useResource } from "../hooks";
 import { CopyId, Empty, ErrorBox, PageHeader, Time } from "../components/ui";
-import { StoryBody } from "../components/GatePanel";
-import { CommentBlock, VersionHead } from "../components/Panels";
+import { CommentBlock, VersionHead, VersionStories } from "../components/Panels";
 import { Chevron } from "../components/ui";
 
 interface Group {
@@ -41,6 +40,8 @@ function asVersion(r: StoryRow): StoryVersion {
     verdict: r.verdict,
     comment: r.comment,
     final_text: null,
+    stories: r.stories,
+    feature_summary: r.feature_summary,
   };
 }
 
@@ -94,11 +95,7 @@ export default function StoriesPage() {
                   </p>
                 ) : null}
                 <div style={{ display: "grid", gap: 16 }}>
-                  <StoryBody
-                    user_story={latest.user_story}
-                    acceptance_criteria={latest.acceptance_criteria ?? []}
-                    out_of_scope={latest.out_of_scope}
-                  />
+                  <VersionStories v={asVersion(latest)} />
                   <CommentBlock text={latest.comment} />
                 </div>
                 {older.length > 0 ? (
@@ -111,11 +108,7 @@ export default function StoriesPage() {
                         <div key={v.version}>
                           <VersionHead v={asVersion(v)} />
                           <div style={{ display: "grid", gap: 12 }}>
-                            <StoryBody
-                              user_story={v.user_story}
-                              acceptance_criteria={v.acceptance_criteria ?? []}
-                              out_of_scope={v.out_of_scope}
-                            />
+                            <VersionStories v={asVersion(v)} />
                             <CommentBlock text={v.comment} />
                           </div>
                         </div>

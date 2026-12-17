@@ -92,6 +92,19 @@ export function plainReason(detail: string | null | undefined): string {
 }
 
 /**
+ * The run header's line when the console stopped driving a run (its last_error), in plain
+ * words. The raw error stays available as the detail. An ADK error means the dev team
+ * service refused or missed the answer, not the model: it gets its own sentence.
+ */
+export function driveErrorText(detail: string | null | undefined): string {
+  const d = (detail ?? "").trim();
+  if (!d) return "";
+  if (/^ADK unreachable/i.test(d)) return "The dev team service could not be reached. Check that it is running, then try again.";
+  if (/^ADK (answered|sent)/i.test(d)) return "The dev team service did not accept the answer. Try again, or check the dev team service.";
+  return plainReason(d);
+}
+
+/**
  * Why a run stopped, for the card under the stream: "Run failed in Coding" plus the reason,
  * or the human rejection that ended it. Null while the run has not failed or stopped.
  */
@@ -101,7 +114,7 @@ export function failureCard(run: RunDetail | null | undefined): { title: string;
   const last = [...errors].reverse().find((e) => e.detail) ?? errors[errors.length - 1] ?? null;
   const rejected = [...(run.decisions ?? [])].reverse().find((d) => d.verdict === "rejected");
   if (!last && rejected) {
-    const what = rejected.gate === "story" ? "story" : "pull request";
+    const what = rejected.gate === "story" ? "story" : rejected.gate === "architecture" ? "design" : "pull request";
     return {
       title: `Run stopped: you rejected the ${what}`,
       reason: rejected.comment?.trim() ? `Your comment: ${rejected.comment.trim()}` : "No comment was given.",
@@ -113,6 +126,6 @@ export function failureCard(run: RunDetail | null | undefined): { title: string;
   const agent = [...errors].reverse().find((e) => e.agent)?.agent ?? run.current_agent ?? null;
   return {
     title: `${run.status === "stopped" ? "Run stopped" : "Run failed"}${agent ? ` in ${agentLabel(agent)}` : ""}`,
-    reason: plainReason(last?.detail ?? run.last_error),
+    reason: last?.detail ? plainReason(last.detail) : driveErrorText(run.last_error) || plainReason(null),
   };
 }

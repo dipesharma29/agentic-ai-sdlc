@@ -4,17 +4,17 @@ import { GatePanel, CONFLICT_MESSAGE } from "../components/GatePanel";
 import { ApiError } from "../api";
 import { NO_ROUND_LEFT_MESSAGE, SEND_BACK_MESSAGE, canSendBack, roundLabel, sentMessage } from "../gate";
 import type { Gate } from "../api";
-import { prGate, runDetail, storyGate } from "../mocks/fixtures";
+import { architectureGate, prGate, runDetail } from "../mocks/fixtures";
 
 afterEach(cleanup);
 
-function setup(kind: "story" | "pr", submit = vi.fn(async () => ({})), extra: Partial<Gate> = {}) {
+function setup(kind: "architecture" | "pr", submit = vi.fn(async () => ({})), extra: Partial<Gate> = {}) {
   const onAnswered = vi.fn();
   const onConflict = vi.fn();
   render(
     <GatePanel
       runId="run-1"
-      gate={{ ...(kind === "story" ? storyGate : prGate), ...extra }}
+      gate={{ ...(kind === "architecture" ? architectureGate : prGate), ...extra }}
       changes={runDetail.changes}
       onAnswered={onAnswered}
       onConflict={onConflict}
@@ -25,18 +25,20 @@ function setup(kind: "story" | "pr", submit = vi.fn(async () => ({})), extra: Pa
 }
 
 describe("GatePanel", () => {
-  it("shows the story and all story actions", () => {
-    setup("story");
-    expect(screen.getByText("Story review: waiting for you")).toBeTruthy();
-    expect(screen.getByText(storyGate.story!.user_story)).toBeTruthy();
-    for (const name of ["Approve", "Edit and approve", "Send back", "Reject"]) {
+  it("shows the design and the architecture actions", () => {
+    setup("architecture");
+    expect(screen.getByText("Architecture review: waiting for you")).toBeTruthy();
+    expect(screen.getByText("Design changes")).toBeTruthy();
+    expect(screen.getByText(architectureGate.architecture!.summary)).toBeTruthy();
+    expect(screen.getAllByText("docs/adr/0004-contact-form.md").length).toBeGreaterThan(0);
+    for (const name of ["Approve design", "Send back to Architecture", "Reject"]) {
       expect(screen.getByRole("button", { name })).toBeTruthy();
     }
   });
 
   it("does not send back without a comment and focuses the comment", async () => {
-    const { submit } = setup("story");
-    fireEvent.click(screen.getByRole("button", { name: "Send back" }));
+    const { submit } = setup("architecture");
+    fireEvent.click(screen.getByRole("button", { name: "Send back to Architecture" }));
     expect(submit).not.toHaveBeenCalled();
     expect(screen.getByText(SEND_BACK_MESSAGE)).toBeTruthy();
     const comment = screen.getByLabelText("Comment");
@@ -44,16 +46,16 @@ describe("GatePanel", () => {
     expect(comment.getAttribute("aria-invalid")).toBe("true");
 
     fireEvent.change(comment, { target: { value: "Name the fields" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send back to Architecture" }));
     await waitFor(() =>
-      expect(submit).toHaveBeenCalledWith("run-1", { action: "send_back", comment: "Name the fields", call_id: "adk-call-1" }),
+      expect(submit).toHaveBeenCalledWith("run-1", { action: "send_back", comment: "Name the fields", call_id: "adk-call-4" }),
     );
-    expect(await screen.findByText("Sent back. It goes back to the agent with your comment.")).toBeTruthy();
+    expect(await screen.findByText("Sent back. It goes back to Architecture with your comment.")).toBeTruthy();
     expect(screen.queryByText(/continuing/)).toBeNull();
   });
 
   it("asks to confirm a reject before sending", async () => {
-    const { submit } = setup("story");
+    const { submit } = setup("architecture");
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     expect(submit).not.toHaveBeenCalled();
     expect(screen.getByText("Stop this run?")).toBeTruthy();
@@ -61,25 +63,9 @@ describe("GatePanel", () => {
     expect(screen.queryByText("Stop this run?")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     fireEvent.click(screen.getByRole("button", { name: "Reject and stop" }));
-    await waitFor(() => expect(submit).toHaveBeenCalledWith("run-1", { action: "reject", call_id: "adk-call-1" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith("run-1", { action: "reject", call_id: "adk-call-4" }));
     expect(await screen.findByText("Rejected. The run stops.")).toBeTruthy();
     expect(screen.queryByText(/continuing/)).toBeNull();
-  });
-
-  it("edit needs text, then saves and approves", async () => {
-    const { submit } = setup("story");
-    fireEvent.click(screen.getByRole("button", { name: "Edit and approve" }));
-    const area = screen.getByLabelText("Edited story") as HTMLTextAreaElement;
-    expect(area.value).toBe(storyGate.story!.text);
-    fireEvent.change(area, { target: { value: "  " } });
-    fireEvent.click(screen.getByRole("button", { name: "Save and approve" }));
-    expect(submit).not.toHaveBeenCalled();
-    expect(screen.getByText("The edited story cannot be empty.")).toBeTruthy();
-    fireEvent.change(area, { target: { value: "Edited story" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save and approve" }));
-    await waitFor(() =>
-      expect(submit).toHaveBeenCalledWith("run-1", { action: "edit", edited_story: "Edited story", call_id: "adk-call-1" }),
-    );
   });
 
   it("PR gate offers no edit and shows the change summary", () => {
@@ -102,9 +88,10 @@ describe("GatePanel", () => {
   });
 
   it("approve says the team is continuing", async () => {
-    setup("story");
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    const { submit } = setup("architecture");
+    fireEvent.click(screen.getByRole("button", { name: "Approve design" }));
     expect(await screen.findByText("Answer sent. The team is continuing.")).toBeTruthy();
+    expect(submit).toHaveBeenCalledWith("run-1", { action: "approve", call_id: "adk-call-4" });
   });
 
   it("shows the round and keeps send back while rounds are left", () => {
@@ -127,14 +114,15 @@ describe("GatePanel", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it("story gate without a round left hides Send back too", () => {
-    setup("story", undefined, { round: 3, max_rounds: 3, can_send_back: false });
-    expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Edit and approve" })).toBeTruthy();
+  it("architecture gate without a round left hides Send back too", () => {
+    setup("architecture", undefined, { round: 2, max_rounds: 2, can_send_back: false });
+    expect(screen.queryByRole("button", { name: "Send back to Architecture" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve design" })).toBeTruthy();
+    expect(screen.getByText(NO_ROUND_LEFT_MESSAGE)).toBeTruthy();
   });
 
   it("an older backend without round fields keeps send back and shows no round", () => {
-    setup("pr");
+    setup("pr", undefined, { round: undefined, max_rounds: undefined, can_send_back: undefined });
     expect(screen.queryByText(/^Round /)).toBeNull();
     expect(screen.getByRole("button", { name: "Send back to Coding" })).toBeTruthy();
   });

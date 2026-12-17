@@ -1,7 +1,8 @@
 """Dev team: the AI SDLC MVP, a team of agents that turns a task into a reviewed pull request.
 
-    Orchestrator -> [ Code Analysis + story gate ] x up to 2 -> Architecture
-                 -> [ Coding -> Testing -> Code Review + PR gate ] x up to 3
+    Orchestrator -> [ Code Analysis + story review ] x up to 2
+                 -> [ Architecture + architecture review ] x up to 2
+                 -> [ Coding -> Testing -> Code Review + PR review ] x up to 3
 
 The order and the retry cap are fixed here in code (SequentialAgent and LoopAgent), not
 left to a model. Every agent uses the same guarded tools (tools.py); what differs is
@@ -15,16 +16,18 @@ which tools each one is given:
 - the Code Review agent cannot write anything, so whoever writes code never approves it;
 - only the Code Review agent can reach GitHub, behind a human confirmation and its own
   approval in this run (approval re-runs the tests and is refused if they fail);
-- nothing after Code Analysis runs unless a human approved its user story (gates.py), and
-  every human decision at either gate is saved to the feedback store;
+- Code Analysis proposes 1 to 5 plain-language stories, and a human decides on each;
+- the Architecture agent always submits its design, with the document diff, for a human;
+- no code is changed unless a human approved both the stories and the design (gates.py),
+  and every human decision is saved to the feedback store;
 - a human who rejects the pull request with a reason sends the work back for another
   build round, with the reason in the Coding, Testing and Code Review prompts.
 
 SequentialAgent and LoopAgent are deprecated in ADK 2.15 in favour of Workflow, and still
 fully supported there. Moving to Workflow is a later change; see docs/ARCHITECTURE.md.
 
-Resumability is switched on so that answering either human gate resumes at the agent that
-paused (Code Analysis or Code Review) instead of restarting the whole team.
+Resumability is switched on so that answering a human gate resumes at the agent that
+paused (Code Analysis, Architecture or Code Review) instead of restarting the whole team.
 """
 
 import os
@@ -40,6 +43,7 @@ from . import gate_logic, gates, prompts, tools
 from .audit import AuditPlugin
 from .review_tools import (
     approve_changes,
+    commit_and_open_pr,
     end_loop_if_approved,
     request_changes,
     require_review_approval,
@@ -57,10 +61,10 @@ REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-3.5-flash")
 # stops), and the console offers no send-back there. The number lives in gate_logic so the
 # console (standard library only) reads the same one.
 MAX_REVIEW_ROUNDS = gate_logic.MAX_REVIEW_ROUNDS
-# Story rounds: Code Analysis writes the story; a human sending it back with a comment
-# starts another round. A story sent back in the last round has none left: submit_story
-# treats it as a rejection (the run stops), and the console offers no send-back there.
+# Story and design rounds count gate openings (gate_logic). A send-back in the last round
+# has none left, and the console offers no send-back there.
 MAX_STORY_ROUNDS = gate_logic.MAX_STORY_ROUNDS
+MAX_DESIGN_ROUNDS = gate_logic.MAX_DESIGN_ROUNDS
 
 # Vertex AI can briefly refuse a call (429 RESOURCE_EXHAUSTED) when shared capacity is
 # busy. Without retry options the client makes exactly one attempt, so one refusal ends
@@ -101,14 +105,15 @@ orchestrator = Agent(
 analyst = Agent(
     name="code_analysis",
     model=_model(TEAM_MODEL),
-    description="Finds root causes, proposes changes and a user story for human approval. "
-                "Read-only.",
+    description="Finds root causes, proposes changes and small plain-language user stories "
+                "for human review. Read-only.",
     instruction=prompts.ANALYST,
-    # Human gate 1: submit_story pauses the run until a person decides on the story.
-    tools=[*READ_TOOLS, tools.run_tests, gates.submit_story],
+    # Human gate 1: submit_stories pauses the run until a person decides on each story.
+    # InlineSchemaTool: the declaration shows each story's fields in place (no "$ref").
+    tools=[*READ_TOOLS, tools.run_tests, gates.InlineSchemaTool(gates.submit_stories)],
     output_key="analysis",
-    # Also counts the story round (a resumed turn is not a new one).
-    before_agent_callback=gates.start_story_round,
+    before_agent_callback=gates.require_not_blocked,
+    after_tool_callback=gates.remember_tests,
     after_agent_callback=gates.end_story_loop,
 )
 
@@ -116,11 +121,15 @@ architect = Agent(
     name="architecture",
     model=_model(TEAM_MODEL),
     description="Decides whether the approved change affects the architecture and, if so, "
-                "writes an ADR and updates the architecture document. Cannot change code.",
+                "writes an ADR and updates the architecture document, then submits the "
+                "design for human review. Cannot change code.",
     instruction=prompts.ARCHITECT,
-    tools=[*READ_TOOLS, tools.write_doc],
+    # Human gate 2: submit_architecture pauses the run until a person decides on the design.
+    tools=[*READ_TOOLS, tools.write_doc, gates.submit_architecture],
     output_key="architecture",
-    before_agent_callback=gates.require_story_approved,
+    before_agent_callback=gates.start_design_round,
+    # Ends the design loop, and blocks the run if no design was submitted.
+    after_agent_callback=gates.end_design_loop,
 )
 
 developer = Agent(
@@ -130,6 +139,7 @@ developer = Agent(
     instruction=prompts.DEVELOPER,
     tools=[*READ_TOOLS, tools.edit_file, tools.create_file, tools.run_tests, tools.show_changes],
     output_key="implementation",
+    after_tool_callback=gates.remember_tests,
     # Also lifts the hold on approval that a PR send-back set (a new round has begun).
     before_agent_callback=gates.start_build_round,
 )
@@ -141,7 +151,8 @@ tester = Agent(
     instruction=prompts.TESTER,
     tools=[*READ_TOOLS, tools.create_file, tools.edit_new_test, tools.run_tests],
     output_key="test_report",
-    before_agent_callback=gates.require_story_approved,
+    before_agent_callback=gates.require_approved,
+    after_tool_callback=gates.remember_tests,
 )
 
 reviewer = Agent(
@@ -152,16 +163,17 @@ reviewer = Agent(
     instruction=prompts.REVIEWER,
     tools=[
         *READ_TOOLS, tools.show_changes, tools.run_tests, approve_changes, request_changes,
-        # Human gate: ADK pauses for confirmation before pushing and opening the PR.
-        FunctionTool(tools.commit_and_open_pr, require_confirmation=True),
+        # Human gate 3: ADK pauses for confirmation before pushing and opening the PR. The
+        # PR body gets a test section written by code.
+        FunctionTool(commit_and_open_pr, require_confirmation=True),
     ],
     output_key="review",
-    before_agent_callback=gates.require_story_approved,
+    before_agent_callback=gates.require_approved,
     # Code-level rule: no PR unless this agent approved in this run.
     before_tool_callback=require_review_approval,
     # Saves the human's answer at the PR gate to the feedback store; a rejection with a
     # reason sends the work back to Coding (pr_feedback).
-    after_tool_callback=gates.record_pr_decision,
+    after_tool_callback=[gates.remember_tests, gates.record_pr_decision],
     # Ends the loop once the turn is over, including a turn resumed after the PR gate.
     after_agent_callback=end_loop_if_approved,
 )
@@ -175,6 +187,11 @@ with warnings.catch_warnings():
         max_iterations=MAX_STORY_ROUNDS,
         sub_agents=[analyst],
     )
+    define_design = LoopAgent(
+        name="define_design",
+        max_iterations=MAX_DESIGN_ROUNDS,
+        sub_agents=[architect],
+    )
     build_and_verify = LoopAgent(
         name="build_and_verify",
         max_iterations=MAX_REVIEW_ROUNDS,
@@ -182,8 +199,9 @@ with warnings.catch_warnings():
     )
     root_agent = SequentialAgent(
         name="dev_team",
-        description="Orchestrator, analysis, coding, testing and review, then a human-approved PR.",
-        sub_agents=[orchestrator, define_story, architect, build_and_verify],
+        description="Orchestrator, stories, design, coding, testing and review, then a "
+                    "human-approved PR.",
+        sub_agents=[orchestrator, define_story, define_design, build_and_verify],
     )
 
 app = App(

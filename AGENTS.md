@@ -50,7 +50,7 @@ git clone https://github.com/dipesharma29/agentic-ai-sdlc.git mvp\workspace\agen
 | Start it on the demo API | `cd mvp; docker compose -f docker-compose.yml -f docker-compose.clinic.yml up -d --build` |
 | Chat UI | http://localhost:8000 → pick `dev_team` |
 | Send a task | `cd mvp; python call_agent.py "<task>"` |
-| Answer a gate | `python call_agent.py --approve <session_id>`, or `--reject <session_id> --comment "..."` |
+| Answer a gate | `python call_agent.py --approve <session_id>` (all stories, the design or the PR); `--reject <session_id> --comment "..."` sends back (stories: every open one, or one with `--story S2`); `--reject <session_id>` alone stops the run; `--approve <session_id> --story S2 --edit "..."` approves an edited story |
 | Guardrail tests | `python -m unittest discover -s mvp/tests -q` |
 | Lint | `ruff check .` |
 | Sample-site tests | `python mvp/sample_site/run_checks.py` (builds the Services page, then runs every test) |

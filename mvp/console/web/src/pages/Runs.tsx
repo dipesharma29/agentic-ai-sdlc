@@ -5,6 +5,7 @@ import { useShared } from "../App";
 import { Dash, Empty, ErrorBox, PageHeader, SkeletonRows, StatusBadge, Time } from "../components/ui";
 import { agentLabel, costLabel, formatDuration, formatInt, formatTokens, liveDuration, prLabel } from "../format";
 import { isActive, needsHuman } from "../status";
+import { driveErrorText } from "../stream";
 
 export default function RunsPage() {
   const { runs, health } = useShared();
@@ -123,9 +124,9 @@ export function RunsTable({
         <table className="data" aria-busy={loading && !runs ? true : undefined}>
           <caption className="sr-only">Runs, newest first</caption>
           <colgroup>
-            <col style={{ width: 140 }} />
+            <col style={{ width: 180 }} />
             <col />
-            <col className="col-opt col-md" style={{ width: 140 }} />
+            <col className="col-opt col-md" style={{ width: 184 }} />
             <col style={{ width: 80 }} />
             <col className="col-opt col-xl" style={{ width: 96 }} />
             <col style={{ width: 96 }} />
@@ -177,7 +178,9 @@ export function RunsTable({
 
 /** Stage column for a run waiting on a person: the gate, matching the stepper labels. */
 export function gateStageLabel(status: string): string {
-  return status === "waiting_pr" ? "PR review (you)" : "Story review (you)";
+  if (status === "waiting_pr") return "PR review (you)";
+  if (status === "waiting_design") return "Architecture review (you)";
+  return "Story review (you)";
 }
 
 function RunRow({ run: r, now }: { run: RunSummary; now: Date }) {
@@ -196,7 +199,7 @@ function RunRow({ run: r, now }: { run: RunSummary; now: Date }) {
         </Link>
         {r.last_error ? (
           <span className="row-error" title={r.last_error}>
-            {r.last_error}
+            {driveErrorText(r.last_error)}
           </span>
         ) : null}
       </td>

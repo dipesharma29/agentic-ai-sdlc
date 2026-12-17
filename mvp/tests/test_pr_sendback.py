@@ -134,7 +134,8 @@ class PrSendBackThroughTheLoop(unittest.TestCase):
 
     async def _start(self) -> list:
         state = {"plan": "GOAL: paging", "analysis": "ROOT CAUSES: none",
-                 self.logic.STORY_VERDICT: self.logic.APPROVED, "approved_story": "As a clerk..."}
+                 self.logic.STORY_VERDICT: self.logic.APPROVED, "approved_story": "As a clerk...",
+                 self.logic.DESIGN_VERDICT: self.logic.APPROVED}
         session = await self.runner.session_service.create_session(
             app_name="sendback_test", user_id="u", state=state)
         self.session_id = session.id
