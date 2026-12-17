@@ -36,7 +36,7 @@ Unchanged:
 ## 1. The team (`mvp/dev_team`)
 
 ```
-Orchestrator -> [ Code Analysis + story review ] x up to 2
+Orchestrator -> [ Code Analysis + story review ] x up to 3
              -> [ Architecture + architecture review ] x up to 2
              -> [ Coding -> Testing -> Code Review + PR review ] x up to 3
 ```
@@ -48,7 +48,7 @@ Orchestrator -> [ Code Analysis + story review ] x up to 2
 
 | Name | Value |
 |---|---|
-| `MAX_STORY_ROUNDS` | 2 (unchanged) |
+| `MAX_STORY_ROUNDS` | 3: two send-backs, then approve, edit or drop only |
 | `MAX_DESIGN_ROUNDS` | 2 |
 | `MAX_REVIEW_ROUNDS` | 3 (unchanged) |
 | `MAX_STORIES` | 5 |

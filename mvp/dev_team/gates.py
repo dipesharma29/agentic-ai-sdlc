@@ -203,6 +203,35 @@ def _story_label(story: dict) -> str:
         story["user_story"], story["acceptance_criteria"], story["out_of_scope"])
 
 
+def _refuse_stories(state, too_big: list[str], findings: list[str]) -> dict | None:
+    """The error that sends the stories back to the agent before a human sees them, or None.
+
+    A story too big to accept on its own, or technical wording, is refused a limited number
+    of times per story round (gate_logic.MAX_SPLIT_REFUSALS, MAX_JARGON_REFUSALS). After
+    that the stories go through and the human sees the findings as warnings, so a run can
+    never be stuck on a check. Size comes first: splitting rewrites the stories anyway.
+    """
+    splits = state.get(logic.SPLIT_REFUSALS) or 0
+    if too_big and splits < logic.MAX_SPLIT_REFUSALS:
+        state[logic.SPLIT_REFUSALS] = splits + 1
+        return {"status": "error", "too_big": too_big,
+                "message": "Each story must be small enough for a product owner to accept on "
+                           f"its own, with at most {logic.MAX_CRITERIA_PER_STORY} acceptance "
+                           "criteria. Split these into separate stories, each with its own id "
+                           f"and its own criteria: {'; '.join(too_big)}. A rule such as 'a pet "
+                           "that does not exist gives a clear not-found message' is a story of "
+                           "its own. Then call submit_stories again."}
+    refusals = state.get(logic.JARGON_REFUSALS) or 0
+    if findings and refusals < logic.MAX_JARGON_REFUSALS:
+        state[logic.JARGON_REFUSALS] = refusals + 1
+        return {"status": "error", "plain_language_problems": findings,
+                "message": "A product owner must be able to read these stories. Rewrite the "
+                           "title, user story, acceptance criteria and out of scope without "
+                           "these technical terms; put technical detail in technical_notes. "
+                           "Then call submit_stories again."}
+    return None
+
+
 def submit_stories(feature_summary: str, stories: list[Story], tool_context: ToolContext) -> dict:
     """Submit the user stories for human review. Call it once, after your analysis. The run
     pauses until a person decides on each story: approve, edit, send back with a comment,
@@ -210,7 +239,8 @@ def submit_stories(feature_summary: str, stories: list[Story], tool_context: Too
 
     Args:
         feature_summary: one or two plain sentences on what the stories add up to.
-        stories: 1 to 5 small, independent stories, in plain business language. Files,
+        stories: 1 to 5 small, independent stories, in plain business language, each with
+            at most 2 acceptance criteria (a bigger story is refused: split it). Files,
             endpoints and status codes go only in technical_notes.
     """
     state = tool_context.state
@@ -230,29 +260,28 @@ def submit_stories(feature_summary: str, stories: list[Story], tool_context: Too
     if problem:
         return {"status": "error", "message": problem + " Then call submit_stories again."}
     findings = logic.stories_jargon(items)
+    too_big = logic.stories_too_big(items)
     if confirmation is None:
-        refusals = state.get(logic.JARGON_REFUSALS) or 0
-        if findings and refusals < logic.MAX_JARGON_REFUSALS:
-            state[logic.JARGON_REFUSALS] = refusals + 1
-            return {"status": "error", "plain_language_problems": findings,
-                    "message": "A product owner must be able to read these stories. Rewrite "
-                               "the title, user story, acceptance criteria and out of scope "
-                               "without these technical terms; put technical detail in "
-                               "technical_notes. Then call submit_stories again."}
+        refused = _refuse_stories(state, too_big, findings)
+        if refused:
+            return refused
         state[logic.JARGON_REFUSALS] = 0
+        state[logic.SPLIT_REFUSALS] = 0
         story_round = (state.get(logic.STORY_ROUND) or 0) + 1
         tool_context.request_confirmation(
             hint=("Decide on each story before any code is changed: approve, edit, send back "
                   "with a comment, or drop it. Rejecting the whole set stops the run.\n\n"
                   + logic.format_stories(feature_summary, items)),
             payload={"feature_summary": feature_summary, "stories": items,
-                     "plain_language_warnings": findings, "comment": "", "decisions": []})
+                     "plain_language_warnings": findings, "size_warnings": too_big,
+                     "comment": "", "decisions": []})
         state[logic.STORY_ROUND] = story_round
         state[logic.STORY_ASKED] = True
         # The stories exactly as the human sees them (with "locked"): the console reads them.
         result = {"status": "pending", "message": "Waiting for a human to review the stories.",
                   "story_round": story_round, "feature_summary": feature_summary,
-                  "stories": items, "plain_language_warnings": findings}
+                  "stories": items, "plain_language_warnings": findings,
+                  "size_warnings": too_big}
         if ignored:
             result["dropped_ignored"] = ignored
         return result

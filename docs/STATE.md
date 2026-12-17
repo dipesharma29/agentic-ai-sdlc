@@ -1,8 +1,9 @@
 # Project state
 
-**Last updated:** 11 December 2026 (branch `feat/console`: the AI DLC console, PR-gate
-send-back with a reason, story files, and the round limits at both gates. Everything
-before it is merged to `main`, up to pull request #10)
+**Last updated:** 17 December 2026 (branch `fix/review-gates-followups`, on top of review
+gates v2, pull request #13: up to 2 story send-backs, a story-size check, a confirmation
+before approving with a comment, and the first live runs of review gates v2. Everything
+before it is merged to `main`, up to pull request #13)
 
 What is true right now. Where something is unproven, this file says so.
 Read it before resuming work, and trust it over the READMEs.
@@ -31,7 +32,7 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, `gemini-3.5-flash` and `gemini-embedding-001`, location `global`, all answer |
 | GitHub token | Authenticates; has push access, so the team can branch and open pull requests |
-| Test suite | 166 tests, all passing: `python -m unittest discover -s mvp/tests -q`. See the breakdown below |
+| Test suite | 17 December 2026: 427 tests pass in the Docker image (1 skipped), and under plain Python as CI runs it (85 skipped: they need ADK). The console's 156 frontend tests, `tsc` and the Vite build pass. The breakdown below dates from 11 December |
 | Guardrails (77) | 1 covers search skipping tool caches such as `.pytest_cache`. 6 cover per-test results: a JUnit report is read into passed, failed and skipped tests; a stale report from an earlier run is deleted first; a missing, oversized or broken report is a note, never an error; the report path cannot leave the repo or sit in `.git/`. 8 cover `write_doc`: only `.md` files matching `doc_paths`, never `.agent.json` or a protected path, only on an `agent/*` branch, and nothing at all when `doc_paths` is not set. Earlier: | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
 | Gate logic (15), feedback store (25), code index (25), audit trail (14), `call_agent` (9) | All standard library, run in CI with nothing installed. The audit tests cover redaction (secret keys at any depth, token-shaped values, private keys, known secret values inside text, size caps), one file per session with ids that cannot escape the folder, a write failure that never raises, and the run report |
 | Audit trail, live | 8 December 2026, session `s-5e506f93`, task "Add a Contact page". `mvp/runs/s-5e506f93.jsonl` recorded the run start with the task, each agent's start and end with its duration, 12 tool calls with arguments, status and duration, and 13 model calls. A search for the GitHub token, `ghp_`, `github_pat_`, the key file name and `BEGIN PRIVATE` found nothing. **It also found a bug:** the redactor treated `prompt_tokens` and `output_tokens` as secrets and masked the counts. Fixed, with a test; the report now tolerates masked counts in older trails. `python run_report.py s-5e506f93` renders the report. The run is paused at the story gate; the Architecture agent has not run live yet |
@@ -51,6 +52,7 @@ Each row below was checked by executing something, not by reading the code.
 | `mvp/` layout | 8 December 2026: the container builds and starts from `mvp/`. ADK lists `dev_team` (plus the known copies inside the agents' clone, see TODO.md). The key and clone paths resolve; `semantic_search` and the feedback store work; `ruff check .` is clean |
 | Lint | Clean: `ruff check .` |
 | AI DLC console | 11 December 2026, `mvp/console/` (FastAPI + React, see `console/SPEC.md` and `console/DESIGN.md`), served on port 8090 by the `console` compose service. Started a real clinic-api run from the console (session `s-3de8bed4`, the vets task): the timeline updated live, the run stopped at the story gate with the story, criteria, out of scope and round 1 of 2, and Usage priced it at $0.014 (estimate from list prices). Gate answers through the console, the PR-gate send-back and the story file in the target repo are covered by unit tests with a fake model and a fake ADK, but **not yet seen live** |
+| Review gates v2, live | 17 December 2026, clinic-api, `gemini-3.5-flash-lite` with Code Review on `gemini-3.5-flash`, driven through the console's API. Session `s-9158df75`, the upcoming-appointments task. **Round 1:** Code Analysis sent one story with three acceptance criteria, the not-found rule among them (before the size check below existed). Sent back asking for a split, it returned three one-criterion stories in plain language, with endpoints and status codes only in the technical notes. **Round 2 of 3:** two approved (locked), one sent back again; it split out a fourth story. **Round 3 of 3:** the console offered no send-back, and one sent through the API was refused with 422 ("No story round is left"). All four approved. **Architecture review** opened before any Coding (no `coding` record in the trail yet), with ADR 0003 and the architecture document in its file list; approved. **PR review, round 1 of 3:** 29 of 29 tests passed, marked as run after the last change, with the new test file and all 29 cases listed. Code Review took 31 s. **Sent back with a comment:** the answer reached ADK as `confirmed: false`, Coding ran a second round, and the PR review reopened at round 2 of 3. **Rejected:** the run stopped; nothing was pushed (no new pull request, no `agent/` branch on the remote). Session `s-6cdac517`, a reschedule task with four rules, after the size check: two stories of two criteria each on the first try, no refusal needed; rejected at the story review |
 | ADK start-up | `adk web` now serves `/opt/agents`, where compose mounts `dev_team` alone. Serving `/app/mvp` made every `/list-apps` walk `console/web/node_modules` and the workspace clones (5 minutes, then 37 s); it now takes 0.2 s and lists only `dev_team` |
 | Sample-site suite | `python mvp/sample_site/run_checks.py`: builds, runs the tests, then runs `ruff check` on the sample site with CI's rules. The container has ruff; on the host the lint step is skipped with a notice. It also passes under the stripped test environment |
 | `mvp/dev_team/tools.py` | Imports on the standard library alone, with no ADK present |
@@ -79,9 +81,8 @@ Each row below was checked by executing something, not by reading the code.
   - The order and the retry caps are fixed in code with `SequentialAgent` and `LoopAgent`:
     up to 2 story rounds and 2 build rounds.
   - Each agent gets only the tools its role needs.
-- **Review gates v2** (branch `feat/poc-review-feedback`, 15 December 2026, contract in
-  `mvp/REVIEW_GATES_SPEC.md`). Unit-tested with fake contexts and a scripted model;
-  **not yet run live**.
+- **Review gates v2** (pull request #13, merged 17 December 2026; contract in
+  `mvp/REVIEW_GATES_SPEC.md`). Run live on 17 December 2026 (see "Verified by running it").
   - Story gate: `submit_stories` takes 1 to 5 plain-language stories (jargon checked by
     code, technical detail in `technical_notes`); the human decides on each one;
     approved stories are locked, dropped ones never come back, and an unknown decision
@@ -90,6 +91,15 @@ Each row below was checked by executing something, not by reading the code.
   - Architecture review: `submit_architecture` with the `doc_paths` diff; Coding needs
     both approvals. Up to 2 design rounds.
   - Rounds count gate openings, which fixes the uncapped story send-back from PR #12.
+    Up to 3 story rounds: a human can send stories back twice, and the third version
+    can only be approved, edited or dropped.
+  - Story size: a story with more than 2 acceptance criteria (`MAX_CRITERIA_PER_STORY`)
+    is refused with "split it", up to 2 times per story round; after that it reaches the
+    human with a size warning on its card, so a run is never stuck on the check.
+  - Architecture and PR reviews: approving while a comment is typed, with a send-back
+    still possible, asks first ("Send back instead", "Approve anyway", "Cancel"). On
+    17 December a comment meant as a send-back was sent as an approval, and clinic-api
+    pull request #10 opened.
   - The PR body gets a `## Test results` section written by code; `run_tests` reports
     each test case (`tests.cases`, at most 300).
 - **Architecture agent.** Runs once the stories are approved.
@@ -170,9 +180,14 @@ Each row below was checked by executing something, not by reading the code.
    tests and Testing added none.
 9. **Code Analysis does not reproduce a reported bug before writing a story** (rehearsal
    2). The story gate caught it, but only because the human checked.
-10. **Review gates v2 have not met Gemini.** The `submit_stories` declaration has its
-   `$ref` inlined so the model sees each story's fields; whether flash-lite splits
-   requests well and writes plain language is untested.
+10. **Review gates v2, partly proven live.** Vertex accepted the inlined `submit_stories`
+   schema, and flash-lite writes plain language and splits a request when told to (two
+   live runs, 17 December 2026). **Not yet seen live:** the size check refusing a story
+   (it was not needed in the one run after it existed; unit tests cover it), the jargon
+   refusal, an architecture send-back, approving a v2 pull request through to GitHub, and
+   the approve-with-comment confirmation in a browser (frontend tests cover it). With a
+   limit of 2 criteria, "not found" can still share a story with the main rule;
+   `MAX_CRITERIA_PER_STORY = 1` would split it out.
 11. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 

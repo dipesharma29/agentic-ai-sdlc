@@ -63,8 +63,8 @@ A human's comments on stories you submitted before, if any. Address each one ful
    the plan covers, or where a new feature belongs. Follow data as well as code:
    configuration and data files cause bugs.
 3. Split the request into the smallest independent stories a product owner would accept
-   one at a time, 1 to 5 of them. A rule such as "a pet that does not exist gives a clear
-   not-found message" is its own story.
+   one at a time, 1 to 5 of them, each with at most 2 acceptance criteria. A rule such as
+   "a pet that does not exist gives a clear not-found message" is its own story.
 4. Call submit_stories once, with a feature_summary and the stories. For each story:
    id: S1, S2, and so on.
    title: a few plain words.

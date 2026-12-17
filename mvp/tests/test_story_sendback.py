@@ -3,8 +3,9 @@
 What is proven here, with the dev team's own Code Analysis, Architecture and Testing agents
 (cloned from agent.py: same prompts, callbacks and tools, only the model is a fake):
 - rounds are counted per gate opening: a story sent back and revised inside the same
-  Code Analysis turn is round 2, and a send-back there has no round left (the story is
-  dropped), so a send-back can never loop for ever;
+  Code Analysis turn is a new round; two send-backs are allowed, and a send-back in the
+  third (last) round has no round left (the story is dropped), so a send-back can never
+  loop for ever;
 - approved stories are locked, and the run goes on with the approved ones;
 - the architecture review: a send-back is revised and approved, a send-back in the last
   round stops the run, and an Architecture turn that never submits blocks the run;
@@ -177,30 +178,38 @@ class GatesThroughTheLoops(unittest.TestCase):
 
     async def _story_send_back_capped(self):
         L = self.logic
+        self.assertEqual(L.MAX_STORY_ROUNDS, 3)
         back = {"decisions": [{"id": "S2", "decision": "send_back", "comment": "Say how many"}],
                 "comment": ""}
         gate1 = self._pending_gate(await self._start())
         self.assertEqual((await self._state())[L.STORY_ROUND], 1)
 
-        events = await self._answer(gate1, True, back)
-        gate2 = self._pending_gate(events)
-        self.assertIsNotNone(gate2, "the revision reaches the story gate again")
-        self.assertNotEqual(gate1, gate2)
-        state = await self._state()
-        # Revised inside the same turn, and still counted as round 2.
-        self.assertEqual(state[L.STORY_ROUND], 2)
-        self.assertEqual(state[L.STORY_IDS_LOCKED], ["S1"])
+        # Two send-backs are allowed. Each is revised inside the same turn, and each
+        # revision is a new round.
+        gate = gate1
+        for round_no in (2, 3):
+            events = await self._answer(gate, True, back)
+            revised = self._pending_gate(events)
+            self.assertIsNotNone(revised, f"the revision reaches the story gate again ({round_no})")
+            self.assertNotEqual(gate, revised)
+            gate = revised
+            state = await self._state()
+            self.assertEqual(state[L.STORY_ROUND], round_no)
+            self.assertEqual(state[L.STORY_IDS_LOCKED], ["S1"])
         self.assertEqual(self.recorded, [("story", "approved", ""),
+                                         ("story", "changes_requested", "Say how many"),
                                          ("story", "changes_requested", "Say how many")])
 
-        events = await self._answer(gate2, True, back)
+        # A third send-back, in the last round, has no round left: S2 is dropped.
+        events = await self._answer(gate, True, back)
         told = self._told(events, "submit_stories")[-1]
         self.assertEqual((told["status"], told["dropped"], told["approved"]),
                          (L.APPROVED, ["S2"], ["S1"]))
         self.assertEqual(self.recorded[-1], ("story", "rejected", "Say how many"))
-        self.assertEqual(len(self.recorded), 3, "the locked S1 is not recorded again")
+        self.assertEqual(len(self.recorded), 4, "the locked S1 is not recorded again")
         state = await self._state()
-        self.assertEqual((state[L.STORY_VERDICT], state[L.STORY_ROUND]), (L.APPROVED, 2))
+        self.assertEqual((state[L.STORY_VERDICT], state[L.STORY_ROUND]),
+                         (L.APPROVED, L.MAX_STORY_ROUNDS))
         self.assertNotIn("S2:", state["approved_story"])
         # The run went on to the architecture review.
         self.assertEqual(self._calls("architect"), 1)

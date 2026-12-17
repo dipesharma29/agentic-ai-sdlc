@@ -1,6 +1,16 @@
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, api, type Changes, type Gate, type GateAction, type GateAnswer, type PrTests } from "../api";
-import { ACTION_LABELS, GATE_TITLE, NO_ROUND_LEFT_MESSAGE, buildGateAnswer, canSendBack, roundLabel, sentMessage } from "../gate";
+import {
+  ACTION_LABELS,
+  GATE_TITLE,
+  NO_ROUND_LEFT_MESSAGE,
+  approveConfirmText,
+  approveNeedsConfirm,
+  buildGateAnswer,
+  canSendBack,
+  roundLabel,
+  sentMessage,
+} from "../gate";
 import { parseDiff } from "../diff";
 import { useLeaveWarning } from "../hooks";
 import { DiffView } from "./DiffView";
@@ -73,12 +83,15 @@ function AnswerPanel({
   const id = useId();
   const [comment, setComment] = useState("");
   const [confirmReject, setConfirmReject] = useState(false);
+  // Approve with a comment typed asks first: the comment may have been meant as a send-back.
+  const [confirmApprove, setConfirmApprove] = useState(false);
   const [sending, setSending] = useState<GateAction | null>(null);
   const [sent, setSent] = useState<GateAction | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
   const rejectRef = useRef<HTMLButtonElement>(null);
+  const approveRef = useRef<HTMLButtonElement>(null);
   const labels = ACTION_LABELS[gate.kind];
   const locked = disabledReason != null;
   const sendBackAllowed = canSendBack(gate);
@@ -136,11 +149,28 @@ function AnswerPanel({
     requestAnimationFrame(() => rejectRef.current?.focus());
   };
 
+  const cancelApprove = () => {
+    setConfirmApprove(false);
+    requestAnimationFrame(() => approveRef.current?.focus());
+  };
+
+  const onApprove = () => {
+    setCommentError(null);
+    setSubmitError(null);
+    if (approveNeedsConfirm(gate, comment)) {
+      setConfirmReject(false);
+      setConfirmApprove(true);
+      return;
+    }
+    void send("approve");
+  };
+
   const onConfirmKey = (e: KeyboardEvent<HTMLSpanElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      cancelReject();
+      if (confirmApprove) cancelApprove();
+      else cancelReject();
     }
   };
 
@@ -189,6 +219,8 @@ function AnswerPanel({
               onChange={(e) => {
                 setComment(e.target.value);
                 if (commentError) setCommentError(null);
+                // The question was about the comment as it was; ask again on the next Approve.
+                if (confirmApprove) setConfirmApprove(false);
               }}
               aria-invalid={commentError ? true : undefined}
               aria-describedby={commentError ? `${commentErrId} ${commentHelpId}` : commentHelpId}
@@ -204,12 +236,35 @@ function AnswerPanel({
           </div>
 
           <div className="gate-actions">
+            {confirmApprove ? (
+              <span className="confirm-row" role="group" aria-label="Confirm approval" onKeyDown={onConfirmKey}>
+                <span className="confirm-text">{approveConfirmText(gate.kind)}</span>
+                <span className="confirm-btns">
+                  <button
+                    type="button"
+                    className="btn btn-lg btn-primary"
+                    disabled={busy}
+                    onClick={() => void send("send_back")}
+                    autoFocus
+                  >
+                    {btnLabel("send_back", "Send back instead")}
+                  </button>
+                  <button type="button" className="btn btn-lg btn-secondary" disabled={busy} onClick={() => void send("approve")}>
+                    {btnLabel("approve", "Approve anyway")}
+                  </button>
+                  <button type="button" className="btn btn-lg btn-ghost" disabled={sending !== null} onClick={cancelApprove}>
+                    Cancel
+                  </button>
+                </span>
+              </span>
+            ) : (
             <>
                 <button
+                  ref={approveRef}
                   type="button"
                   className="btn btn-lg btn-primary"
                   disabled={busy}
-                  onClick={() => void send("approve")}
+                  onClick={onApprove}
                 >
                   {btnLabel("approve", labels.approve!)}
                 </button>
@@ -270,6 +325,7 @@ function AnswerPanel({
                   </span>
                 )}
             </>
+            )}
           </div>
           {submitError ? (
             <p className="field-error" role="alert">

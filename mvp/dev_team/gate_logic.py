@@ -31,9 +31,10 @@ MAX_REVIEW_ROUNDS = 3
 STORY_ROUND = "story_round"
 # Set while submit_stories waits for a human; cleared when the answer comes back.
 STORY_ASKED = "story_asked"
-# The story LoopAgent's max_iterations, and the cap on story rounds. A send-back in the
-# last round has no round left: the stories sent back are dropped.
-MAX_STORY_ROUNDS = 2
+# The story LoopAgent's max_iterations, and the cap on story rounds: a human can send
+# stories back twice, and the third version can only be approved, edited or dropped. A
+# send-back in the last round has no round left: the stories sent back are dropped.
+MAX_STORY_ROUNDS = 3
 STORY_DIR = "docs/stories"
 # 1 to MAX_STORIES small stories per request.
 MAX_STORIES = 5
@@ -41,6 +42,14 @@ MAX_STORIES = 5
 # that it accepts them and shows the findings to the human as warnings.
 MAX_JARGON_REFUSALS = 2
 JARGON_REFUSALS = "jargon_refusals"
+# At most this many acceptance criteria per story, so each story is small enough for a
+# product owner to accept on its own ("a pet that does not exist gives a clear not-found
+# message" is a story of its own, not a third criterion of a bigger one). submit_stories
+# refuses a bigger story up to MAX_SPLIT_REFUSALS times per story round; after that it lets
+# it through and shows the human a size warning, so a run can never be stuck on it.
+MAX_CRITERIA_PER_STORY = 2
+MAX_SPLIT_REFUSALS = 2
+SPLIT_REFUSALS = "split_refusals"
 # Every story approved so far (a list of story dicts). Approved stories are locked: a later
 # round puts them back with their approved text, whatever the agent sends.
 APPROVED_STORIES = "approved_stories"
@@ -63,7 +72,7 @@ DESIGN_NOT_SUBMITTED = "The Architecture agent did not submit its design for rev
 RUN_KEYS = (STORY_VERDICT, REVIEW_VERDICT, "story_feedback", "approved_story",
             "run_blocked", "lessons", PR_FEEDBACK, PR_SENT_BACK, BUILD_ROUND,
             STORY_ROUND, STORY_ASKED, APPROVED_STORIES, STORY_IDS_LOCKED, STORY_IDS_DROPPED,
-            JARGON_REFUSALS,
+            JARGON_REFUSALS, SPLIT_REFUSALS,
             DESIGN_VERDICT, DESIGN_FEEDBACK, DESIGN_ROUND, DESIGN_ASKED, APPROVED_DESIGN,
             LAST_TESTS)
 
@@ -337,6 +346,15 @@ def stories_jargon(stories: list[dict]) -> list[str]:
                           s["out_of_scope"]])
         findings += [f"{s['id']}: '{term}'" for term in jargon(text)]
     return findings
+
+
+def stories_too_big(stories: list[dict], max_criteria: int = MAX_CRITERIA_PER_STORY) -> list[str]:
+    """Findings like "S1: 3 acceptance criteria" for every story that is not locked and has
+    more than max_criteria acceptance criteria. A locked story was already approved by a
+    human, so it is never flagged."""
+    return [f"{s['id']}: {len(s['acceptance_criteria'])} acceptance criteria"
+            for s in stories
+            if not s.get("locked") and len(s["acceptance_criteria"]) > max_criteria]
 
 
 def format_stories(feature_summary: str, stories: list[dict]) -> str:

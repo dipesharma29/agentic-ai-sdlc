@@ -189,7 +189,7 @@ class StoriesOutcome(unittest.TestCase):
 
     def test_a_send_back_in_the_last_round_is_a_drop_and_keeps_the_comment(self):
         out = self.outcome([{"id": "S2", "decision": "send_back", "comment": "Say how many"}],
-                           story_round=2)
+                           story_round=logic.MAX_STORY_ROUNDS)
         self.assertEqual(out["verdict"], logic.APPROVED)
         self.assertEqual((out["sent_back"], out["dropped"]), ([], ["S2"]))
         self.assertEqual(out["decisions"][1], {"id": "S2", "decision": "drop",
@@ -199,7 +199,7 @@ class StoriesOutcome(unittest.TestCase):
         out = self.outcome([{"id": i, "decision": "drop"} for i in ("S1", "S2", "S3")])
         self.assertEqual((out["verdict"], out["comment"]), (logic.REJECTED, "no story was approved"))
         out = self.outcome([{"id": i, "decision": "send_back"} for i in ("S1", "S2", "S3")],
-                           story_round=2)
+                           story_round=logic.MAX_STORY_ROUNDS)
         self.assertEqual(out["verdict"], logic.REJECTED)
 
     def test_locked_stories_stay_approved_and_get_no_decision(self):
@@ -222,12 +222,52 @@ class StoriesOutcome(unittest.TestCase):
             {"id": "S1", "comment": "unrecognised decision 'send back'; Plainer"},
             {"id": "S2", "comment": "unrecognised decision 'revise'"}])
         self.assertEqual([s["id"] for s in out["approved"]], ["S3"])
-        last = self.outcome([{"id": "S1", "decision": "revise"}], story_round=2)
+        last = self.outcome([{"id": "S1", "decision": "revise"}], story_round=logic.MAX_STORY_ROUNDS)
         self.assertEqual(last["dropped"], ["S1"], "in the last round it is a drop")
+
+    def test_two_send_backs_are_allowed_before_the_last_round(self):
+        # Rounds 1 and 2 may send a story back; only the third (last) round cannot.
+        self.assertEqual(logic.MAX_STORY_ROUNDS, 3)
+        for story_round in (1, 2):
+            out = self.outcome([{"id": "S2", "decision": "send_back", "comment": "Plainer"}],
+                               story_round=story_round)
+            self.assertEqual(out["verdict"], logic.CHANGES_REQUESTED, story_round)
+            self.assertEqual(out["sent_back"], [{"id": "S2", "comment": "Plainer"}])
+        last = self.outcome([{"id": "S2", "decision": "send_back", "comment": "Plainer"}],
+                            story_round=3)
+        self.assertEqual((last["sent_back"], last["dropped"]), ([], ["S2"]))
 
     def test_unknown_round_counts_as_a_round_left(self):
         out = self.outcome([{"id": "S1", "decision": "send_back"}], story_round=None)
         self.assertEqual(out["verdict"], logic.CHANGES_REQUESTED)
+
+
+class StorySize(unittest.TestCase):
+    """A story small enough to accept on its own has at most MAX_CRITERIA_PER_STORY criteria."""
+
+    def items(self, *counts, locked=()):
+        return [{"id": f"S{i}", "locked": f"S{i}" in locked,
+                 "acceptance_criteria": [f"criterion {n}" for n in range(c)]}
+                for i, c in enumerate(counts, start=1)]
+
+    def test_only_stories_over_the_limit_are_named(self):
+        self.assertEqual(logic.MAX_CRITERIA_PER_STORY, 2)
+        self.assertEqual(logic.stories_too_big(self.items(1, 2, 3, 5)),
+                         ["S3: 3 acceptance criteria", "S4: 5 acceptance criteria"])
+        self.assertEqual(logic.stories_too_big(self.items(0, 1, 2)), [])
+
+    def test_a_locked_story_is_never_flagged(self):
+        # A human already approved it; it cannot be changed, so it is not the agent's to split.
+        self.assertEqual(logic.stories_too_big(self.items(4, 3, locked=("S1",))),
+                         ["S2: 3 acceptance criteria"])
+
+    def test_the_limit_can_be_given(self):
+        self.assertEqual(logic.stories_too_big(self.items(2), max_criteria=1),
+                         ["S1: 2 acceptance criteria"])
+
+    def test_the_refusal_count_belongs_to_one_run(self):
+        self.assertEqual(logic.MAX_SPLIT_REFUSALS, 2)
+        self.assertIn(logic.SPLIT_REFUSALS, logic.RUN_KEYS)
 
 
 class Formatting(unittest.TestCase):

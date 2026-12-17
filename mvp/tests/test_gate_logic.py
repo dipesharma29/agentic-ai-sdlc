@@ -79,7 +79,7 @@ class StoryRounds(unittest.TestCase):
     """Story rounds count gate openings; a send-back in the last one becomes a drop."""
 
     def test_story_rounds_belong_to_one_run(self):
-        self.assertEqual(logic.MAX_STORY_ROUNDS, 2)
+        self.assertEqual(logic.MAX_STORY_ROUNDS, 3)
         for key in (logic.STORY_ROUND, logic.STORY_ASKED, logic.APPROVED_STORIES,
                     logic.STORY_IDS_LOCKED, logic.JARGON_REFUSALS, logic.LAST_TESTS):
             self.assertIn(key, logic.RUN_KEYS)

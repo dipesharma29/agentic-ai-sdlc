@@ -114,6 +114,10 @@ describe("story review panel", () => {
     expect(within(card("S3")).queryByText("Technical notes (for developers)")).toBeNull();
     expect(within(card("S2")).getByText("Plain-language check: still uses 'endpoint'")).toBeTruthy();
     expect(within(card("S1")).queryByText(/Plain-language check/)).toBeNull();
+    expect(
+      within(card("S1")).getByText("Size check: 3 acceptance criteria. Consider sending it back to be split."),
+    ).toBeTruthy();
+    expect(within(card("S2")).queryByText(/Size check/)).toBeNull();
   });
 
   it("approves every story by default and sends one decision each", async () => {
@@ -333,10 +337,13 @@ describe("architecture review panel", () => {
     expect(screen.getByText("plain text")).toBeTruthy();
   });
 
-  it("approves with an optional comment", async () => {
+  it("approves with an optional comment once the approval is confirmed", async () => {
     const { submit } = renderGate(architectureGate);
     fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Fine." } });
     fireEvent.click(screen.getByRole("button", { name: "Approve design" }));
+    // A comment typed while a send-back is possible may have been meant as one: confirm first.
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Approve anyway" }));
     await waitFor(() =>
       expect(submit).toHaveBeenCalledWith("run-1", { action: "approve", comment: "Fine.", call_id: "adk-call-4" }),
     );

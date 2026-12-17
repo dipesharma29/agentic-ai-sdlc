@@ -120,6 +120,7 @@ export const storyGate: Gate = {
       },
     ],
     plain_language_warnings: ["S2: 'endpoint'"],
+    size_warnings: ["S1: 3 acceptance criteria"],
     text: "S1: Contact page\nAs a visitor, I want a contact page so that I can reach the team.\n\nS2: Message is sent\n...\n\nS3: Missing email\n...",
     user_story: "As a visitor, I want a contact page so that I can reach the team.",
     acceptance_criteria: ["A Contact link appears in the header", "The form has name, email and message fields"],

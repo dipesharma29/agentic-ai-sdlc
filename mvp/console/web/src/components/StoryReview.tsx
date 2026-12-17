@@ -42,6 +42,7 @@ export function StoryReview({ runId, gate, onAnswered, onConflict, disabledReaso
   const id = useId();
   const stories = storiesOf(gate.story);
   const warnings = gate.story?.plain_language_warnings ?? [];
+  const sizeWarnings = gate.story?.size_warnings ?? [];
   const sendBackAllowed = canSendBack(gate);
   const legacy = isLegacyStoryGate(gate);
   const round = roundLabel(gate);
@@ -191,6 +192,7 @@ export function StoryReview({ runId, gate, onAnswered, onConflict, disabledReaso
                   story={s}
                   draft={draftOf(s)}
                   warnings={warningsFor(s.id, warnings)}
+                  sizeWarnings={warningsFor(s.id, sizeWarnings)}
                   error={errors[s.id] ?? null}
                   sendBackAllowed={sendBackAllowed}
                   legacy={legacy}
@@ -304,6 +306,8 @@ interface StoryCardProps {
   story: Story;
   draft: StoryDraft;
   warnings: string[];
+  /** What the size check found on this story, e.g. "3 acceptance criteria". */
+  sizeWarnings: string[];
   error: StoryFieldError | null;
   sendBackAllowed: boolean;
   legacy: boolean;
@@ -313,7 +317,19 @@ interface StoryCardProps {
   fieldRef: (key: "comment" | "edited", el: HTMLTextAreaElement | null) => void;
 }
 
-function StoryCard({ story: s, draft, warnings, error, sendBackAllowed, legacy, disabled, onChoose, onChange, fieldRef }: StoryCardProps) {
+function StoryCard({
+  story: s,
+  draft,
+  warnings,
+  sizeWarnings,
+  error,
+  sendBackAllowed,
+  legacy,
+  disabled,
+  onChoose,
+  onChange,
+  fieldRef,
+}: StoryCardProps) {
   const id = useId();
   const [showComment, setShowComment] = useState(false);
   const commentRef = useRef<HTMLTextAreaElement | null>(null);
@@ -379,6 +395,9 @@ function StoryCard({ story: s, draft, warnings, error, sendBackAllowed, legacy, 
       ) : null}
       {warnings.length > 0 ? (
         <p className="plain-note">Plain-language check: still uses {warnings.join(", ")}</p>
+      ) : null}
+      {sizeWarnings.length > 0 ? (
+        <p className="plain-note">Size check: {sizeWarnings.join(", ")}. Consider sending it back to be split.</p>
       ) : null}
       {s.technical_notes ? (
         <details className="tech-notes">

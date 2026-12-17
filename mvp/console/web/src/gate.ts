@@ -81,6 +81,23 @@ export function roundLabel(gate: Pick<Gate, "round" | "max_rounds">): string | n
 
 export const NO_ROUND_LEFT_MESSAGE = "No revision round is left, so this cannot be sent back. Approve or reject.";
 
+/**
+ * Whether Approve must be confirmed before it is sent: a comment is typed and the gate can
+ * still be sent back. A typed comment usually asks for a change, but Approve keeps it only
+ * as feedback and goes ahead (opens the PR, or accepts the design). In the last round there
+ * is no send-back, so a comment there is plainly feedback and nothing is asked.
+ */
+export function approveNeedsConfirm(gate: Pick<Gate, "can_send_back">, comment: string): boolean {
+  return canSendBack(gate) && comment.trim() !== "";
+}
+
+/** The question asked before approving with a comment (see approveNeedsConfirm). */
+export function approveConfirmText(kind: GateKind): string {
+  return kind === "pr"
+    ? "You wrote a comment. Approving opens the pull request now, and Coding will not see the comment: it is only saved as feedback. Send it back instead?"
+    : "You wrote a comment. Approving accepts the design now, and Architecture will not revise it: the comment is only saved as feedback. Send it back instead?";
+}
+
 /** The one-line note that replaces the panel after an answer is accepted. */
 export function sentMessage(kind: GateKind, action: GateAction): string {
   switch (action) {
