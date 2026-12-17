@@ -81,7 +81,8 @@ def d(story_id, decision, comment="", edited=""):
 def sent_back_then_approved() -> Trail:
     t = Trail()
     t.add("agent_start", agent="code_analysis")
-    t.ask_stories([S1, S2, S3], {"plain_language_warnings": ["S2: 'API'"]})
+    t.ask_stories([S1, S2, S3], {"plain_language_warnings": ["S2: 'API'"],
+                                 "size_warnings": ["S3: 3 acceptance criteria"]})
     t.add("run_end")
     t.answer_stories([d("S1", "approve"), d("S2", "send_back", "Make it optional"), d("S3", "approve")])
     t.ask_stories([S2_REVISED])  # the agent sends only the story to revise
@@ -109,6 +110,8 @@ class Stories(unittest.TestCase):
         t = sent_back_then_approved()
         first, second = runs.stories(t.records)
         self.assertEqual(first["plain_language_warnings"], ["S2: 'API'"])
+        self.assertEqual(first["size_warnings"], ["S3: 3 acceptance criteria"])
+        self.assertEqual(second["size_warnings"], [], "a version without the field has none")
         self.assertEqual(first["verdict"], "sent_back")
         self.assertEqual([(s["id"], s["verdict"]) for s in first["stories"]],
                          [("S1", "approved"), ("S2", "sent_back"), ("S3", "approved")])
@@ -214,7 +217,13 @@ class Stories(unittest.TestCase):
         self.assertEqual(runs.story_round(t.records), 2)
         gate = runs.with_rounds(runs.gate_from_trail(t.records), t.records)
         self.assertEqual((gate["kind"], gate["round"], gate["max_rounds"], gate["can_send_back"], gate["version"]),
-                         ("story", 2, 2, False, 2))
+                         ("story", 2, 3, True, 2), "a second send-back is still allowed")
+        t.answer_stories([d("S2", "send_back", "Plainer")])
+        t.ask_stories([S2_REVISED])
+        self.assertEqual(runs.story_round(t.records), 3)
+        gate = runs.with_rounds(runs.gate_from_trail(t.records), t.records)
+        self.assertEqual((gate["round"], gate["max_rounds"], gate["can_send_back"], gate["version"]),
+                         (3, 3, False, 3), "the last round cannot be sent back")
         t.answer_stories([d("S2", "send_back", "Still no")])
         made = runs.decisions(t.records)[-1]
         self.assertEqual((made["verdict"], made["stories"][1]["verdict"]), ("approved", "dropped"))
@@ -352,7 +361,8 @@ class Answers(unittest.TestCase):
 
     def stories_gate(self, can_send_back=True):
         payload = {"feature_summary": "Cancel", "stories": [{**S1, "locked": True}, S2, S3],
-                   "plain_language_warnings": ["S2: 'API'"], "comment": "", "decisions": []}
+                   "plain_language_warnings": ["S2: 'API'"],
+                   "size_warnings": ["S3: 3 acceptance criteria"], "comment": "", "decisions": []}
         gate = runs.gate_from_session(gate_session("submit_stories", {"stories": [S2, S3]}, payload))
         return {**gate, "round": 1, "max_rounds": 2, "can_send_back": can_send_back}
 
@@ -363,7 +373,19 @@ class Answers(unittest.TestCase):
         self.assertEqual([(s["id"], s["locked"]) for s in story["stories"]], [("S1", True), ("S2", False), ("S3", False)])
         self.assertEqual((story["text"], story["plain_language_warnings"], story["user_story"]),
                          ("S1: Cancel", ["S2: 'API'"], S1["user_story"]))
+        self.assertEqual(story["size_warnings"], ["S3: 3 acceptance criteria"])
         self.assertIsNone(gate["architecture"])
+
+    def test_size_warnings_reach_the_gate_from_the_trail_and_the_stories_list(self):
+        t = Trail()
+        t.add("agent_start", agent="code_analysis")
+        t.ask_stories([S1, S2], {"size_warnings": ["S1: 3 acceptance criteria"]})
+        gate = runs.gate_from_trail(t.records)
+        self.assertEqual(gate["story"]["size_warnings"], ["S1: 3 acceptance criteria"])
+        (row,) = runs.all_stories({"s-1": t.records})
+        self.assertEqual(row["size_warnings"], ["S1: 3 acceptance criteria"])
+        old = runs.story_gate("", [], [], "text")
+        self.assertEqual(old["size_warnings"], [], "older callers pass none")
 
     def test_decide_sends_one_decision_per_open_story(self):
         part = runs.answer_part(self.stories_gate(), "decide", " ok ",

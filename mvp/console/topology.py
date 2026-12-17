@@ -106,7 +106,7 @@ def _static() -> list[dict]:
     groups = {"dev_team": {"id": "dev_team", "kind": "sequential", "label": label("dev_team"),
                            "parent": None},
               "define_story": {"id": "define_story", "kind": "loop", "label": label("define_story"),
-                               "parent": "dev_team", "order": 1, "max_iterations": 2},
+                               "parent": "dev_team", "order": 1, "max_iterations": 3},
               "define_design": {"id": "define_design", "kind": "loop", "label": label("define_design"),
                                 "parent": "dev_team", "order": 2, "max_iterations": 2},
               "build_and_verify": {"id": "build_and_verify", "kind": "loop",

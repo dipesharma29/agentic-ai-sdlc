@@ -145,7 +145,7 @@ of session -> {driving: bool, last_error}. The UI polls (every 2 s while a run i
     "pending"|"active"|"done"|"waiting"|"skipped"|"failed", rounds, duration_ms}`.
   - `gate`: null or `{kind: "story"|"pr", call_id, story: {user_story, acceptance_criteria,
     out_of_scope, text}|null, pr: {title, body}|null, round, max_rounds, can_send_back}`.
-    `round` is the story round (story gate, max 2) or build round (PR gate, max 3) under
+    `round` is the story round (story gate, max 3) or build round (PR gate, max 3) under
     way, null if unknown; `can_send_back` is false in the last round, where a send-back
     has no round left and the dev team treats it as a rejection.
   - `timeline`: `[{seq, ts, agent, kind: "agent"|"tool"|"model"|"decision"|"error"|"run",

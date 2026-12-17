@@ -110,7 +110,8 @@ class SubmitStories(GateToolsTest):
         self.assertIn("\n\nFEATURE: Visits\n\nS1: Upcoming visits\nUSER STORY:", asked["hint"])
         payload = asked["payload"]
         self.assertEqual(set(payload), {"feature_summary", "stories", "plain_language_warnings",
-                                        "comment", "decisions"})
+                                        "size_warnings", "comment", "decisions"})
+        self.assertEqual((payload["size_warnings"], result["size_warnings"]), ([], []))
         self.assertEqual([(s["id"], s["locked"]) for s in payload["stories"]],
                          [("S1", False), ("S2", False)])
         self.assertEqual((ctx.state[L.STORY_ROUND], ctx.state[L.STORY_ASKED]), (1, True))
@@ -135,6 +136,50 @@ class SubmitStories(GateToolsTest):
         self.assertEqual(ctx.asked[0]["payload"]["plain_language_warnings"],
                          ["S1: 'endpoint'", "S1: '404'"])
         self.assertEqual(ctx.state[L.JARGON_REFUSALS], 0, "the count starts again next round")
+
+    def test_a_story_too_big_is_refused_twice_per_round_then_shown_as_a_warning(self):
+        # Prachi's rule: one feature is several small stories, each accepted on its own.
+        L = self.logic
+        big = [story("S1", acceptance_criteria=["Only future visits are shown",
+                                                "An unknown pet gives a clear not-found message",
+                                                "Visits can be limited to a date range"])]
+        ctx = FakeToolContext()
+        for n in (1, 2):
+            result = self.submit(ctx, big)
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["too_big"], ["S1: 3 acceptance criteria"])
+            self.assertIn("Split these into separate stories", result["message"])
+            self.assertEqual(ctx.state[L.SPLIT_REFUSALS], n)
+            self.assertEqual(ctx.asked, [], "no human is asked about a story that is too big")
+        result = self.submit(ctx, big)
+        self.assertEqual(result["status"], "pending", "never stuck: the third try goes through")
+        self.assertEqual(ctx.asked[0]["payload"]["size_warnings"], ["S1: 3 acceptance criteria"])
+        self.assertEqual(result["size_warnings"], ["S1: 3 acceptance criteria"])
+        self.assertEqual(ctx.state[L.SPLIT_REFUSALS], 0, "the count starts again next round")
+
+    def test_stories_split_small_enough_go_straight_to_the_human(self):
+        result, ctx = self.open_gate([
+            story("S1", acceptance_criteria=["Only future visits are shown"]),
+            story("S2", acceptance_criteria=["An unknown pet gives a clear not-found message"])])
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(ctx.asked[0]["payload"]["size_warnings"], [])
+        self.assertIsNone(ctx.state.get(self.logic.SPLIT_REFUSALS) or None)
+
+    def test_two_criteria_in_one_story_are_two_stories(self):
+        # Prachi's example: the not-found rule is its own story, not a second criterion.
+        two = ["Only future visits are shown", "An unknown pet gives a clear not-found message"]
+        result, ctx = self.open_gate([story("S1", acceptance_criteria=two)])
+        self.assertEqual((result["status"], result["too_big"]), ("error", ["S1: 2 acceptance criteria"]))
+        self.assertIn("with one acceptance criterion", result["message"])
+        self.assertEqual(ctx.asked, [])
+
+    def test_the_size_limit_is_stated_where_the_model_reads_it(self):
+        # ADK builds the model's function declaration from the docstring, and the prompt
+        # sets the target: both must state the limit the code enforces.
+        limit = self.logic.criteria_limit()
+        self.assertIn(limit, " ".join(self.gates.submit_stories.__doc__.split()))
+        prompts = importlib.import_module("dev_team.prompts")
+        self.assertIn(limit, " ".join(prompts.ANALYST.split()))
 
     def test_technical_notes_are_never_checked(self):
         result, _ = self.open_gate([story("S1")])

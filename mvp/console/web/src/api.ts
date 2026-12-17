@@ -87,6 +87,8 @@ export interface StoryBody {
   stories?: Story[];
   /** "S2: 'endpoint'": wording the plain-language check still flagged. */
   plain_language_warnings?: string[];
+  /** "S1: 3 acceptance criteria": stories the size check still found too big to accept on their own. */
+  size_warnings?: string[];
 }
 
 export interface ArchitectureBody {

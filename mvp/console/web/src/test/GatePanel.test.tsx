@@ -2,7 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { GatePanel, CONFLICT_MESSAGE } from "../components/GatePanel";
 import { ApiError } from "../api";
-import { NO_ROUND_LEFT_MESSAGE, SEND_BACK_MESSAGE, canSendBack, roundLabel, sentMessage } from "../gate";
+import {
+  NO_ROUND_LEFT_MESSAGE,
+  SEND_BACK_MESSAGE,
+  approveConfirmText,
+  approveNeedsConfirm,
+  canSendBack,
+  roundLabel,
+  sentMessage,
+} from "../gate";
 import type { Gate } from "../api";
 import { architectureGate, prGate, runDetail } from "../mocks/fixtures";
 
@@ -78,6 +86,60 @@ describe("GatePanel", () => {
     expect(screen.getByText("contact.html")).toBeTruthy();
   });
 
+  it("asks before approving with a comment, and can send it back instead", async () => {
+    const { submit } = setup("pr");
+    fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Use plain words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.getByText(approveConfirmText("pr"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send back instead" }));
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledWith("run-1", { action: "send_back", comment: "Use plain words", call_id: prGate.call_id }),
+    );
+    expect(await screen.findByText("Sent back. It goes back to Coding with your comment.")).toBeTruthy();
+  });
+
+  it("approves with the comment as feedback only after Approve anyway", async () => {
+    const { submit } = setup("architecture");
+    fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Fine, note the ADR number" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve design" }));
+    expect(screen.getByText(approveConfirmText("architecture"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Approve anyway" }));
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledWith("run-1", {
+        action: "approve",
+        comment: "Fine, note the ADR number",
+        call_id: "adk-call-4",
+      }),
+    );
+  });
+
+  it("cancel, Escape or editing the comment closes the approval question without sending", () => {
+    const { submit } = setup("pr");
+    const box = screen.getByLabelText("Comment");
+    fireEvent.change(box, { target: { value: "Hmm" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(approveConfirmText("pr"))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    fireEvent.keyDown(screen.getByRole("group", { name: "Confirm approval" }), { key: "Escape" });
+    expect(screen.queryByText(approveConfirmText("pr"))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    fireEvent.change(box, { target: { value: "Hmm, more" } });
+    expect(screen.queryByText(approveConfirmText("pr"))).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("approves at once with no comment, or in the last round where nothing can be sent back", async () => {
+    const { submit } = setup("pr", undefined, { round: 3, max_rounds: 3, can_send_back: false });
+    fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Good work" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    expect(screen.queryByText(approveConfirmText("pr"))).toBeNull();
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledWith("run-1", { action: "approve", comment: "Good work", call_id: prGate.call_id }),
+    );
+  });
+
   it("reports a 409 as a conflict", async () => {
     const submit = vi.fn(async () => {
       throw new ApiError(409, "no gate");
@@ -141,6 +203,13 @@ describe("GatePanel", () => {
 });
 
 describe("gate round helpers", () => {
+  it("asks before approving only when a comment is typed and a send-back is possible", () => {
+    expect(approveNeedsConfirm({ can_send_back: true }, "change it")).toBe(true);
+    expect(approveNeedsConfirm({}, "change it")).toBe(true);
+    expect(approveNeedsConfirm({ can_send_back: true }, "   ")).toBe(false);
+    expect(approveNeedsConfirm({ can_send_back: false }, "change it")).toBe(false);
+  });
+
   it("treats a missing can_send_back as allowed", () => {
     expect(canSendBack({})).toBe(true);
     expect(canSendBack({ can_send_back: true })).toBe(true);

@@ -473,9 +473,11 @@ class StoryRounds(unittest.TestCase):
     def test_the_story_gate_says_whether_it_can_still_be_sent_back(self):
         gate = {"kind": "story", "call_id": "s", "story": {}, "pr": None}
         first = runs.with_rounds(gate, story_rounds_trail())
-        self.assertEqual((first["round"], first["max_rounds"], first["can_send_back"]), (1, 2, True))
-        last = runs.with_rounds(gate, story_rounds_trail((False, "Cover limit=0")))
-        self.assertEqual((last["round"], last["max_rounds"], last["can_send_back"]), (2, 2, False))
+        self.assertEqual((first["round"], first["max_rounds"], first["can_send_back"]), (1, 3, True))
+        second = runs.with_rounds(gate, story_rounds_trail((False, "Cover limit=0")))
+        self.assertEqual((second["round"], second["max_rounds"], second["can_send_back"]), (2, 3, True))
+        last = runs.with_rounds(gate, story_rounds_trail((False, "Cover limit=0"), (False, "Plainer")))
+        self.assertEqual((last["round"], last["max_rounds"], last["can_send_back"]), (3, 3, False))
         self.assertEqual(runs.with_rounds(gate, [])["round"], None)
         self.assertTrue(runs.with_rounds(gate, [])["can_send_back"], "unknown round: allowed")
         with self.assertRaises(ValueError) as caught:
@@ -487,16 +489,18 @@ class StoryRounds(unittest.TestCase):
     def test_a_send_back_in_the_last_story_round_is_a_stop_not_finished(self):
         early = story_rounds_trail((False, "Cover limit=0"))
         self.assertEqual(runs.decisions(early)[-1]["verdict"], "sent_back")
-        last = story_rounds_trail((False, "Cover limit=0"), (False, "Still no empty page"))
+        last = story_rounds_trail((False, "Cover limit=0"), (False, "Plainer"),
+                                  (False, "Still no empty page"))
         made = runs.decisions(last)
-        self.assertEqual([d["verdict"] for d in made], ["sent_back", "rejected"])
+        self.assertEqual([d["verdict"] for d in made], ["sent_back", "sent_back", "rejected"])
         self.assertEqual(made[-1]["comment"], "Still no empty page")
         self.assertEqual(runs.status(last), "stopped")
         stages = {s["key"]: s["state"] for s in runs.stages(last, "stopped")}
         self.assertEqual((stages["story_gate"], stages["architecture"]), ("failed", "skipped"))
         self.assertEqual([r["status"] for r in runs.timeline(last) if r["kind"] == "decision"],
-                         ["sent_back", "rejected"])
-        self.assertEqual([v["verdict"] for v in runs.stories(last)], ["sent_back", "rejected"])
+                         ["sent_back", "sent_back", "rejected"])
+        self.assertEqual([v["verdict"] for v in runs.stories(last)],
+                         ["sent_back", "sent_back", "rejected"])
 
 
 class Loading(unittest.TestCase):

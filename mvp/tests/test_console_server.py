@@ -279,19 +279,28 @@ class Api(unittest.TestCase):
         self.open_gate(call_id="st-1")
         gate = self.client.get("/api/runs/s-demo0002").json()["gate"]
         self.assertEqual((gate["kind"], gate["round"], gate["max_rounds"], gate["can_send_back"]),
-                         ("story", 1, 2, True))
-        # The paused turn resumes, the story is sent back, and a new turn asks again:
-        # round 2 of 2, no revision left.
+                         ("story", 1, 3, True))
+        # The paused turn resumes, the story is sent back, and a new turn asks again. The
+        # second round can still be sent back; the third (3 of 3) cannot.
         trail = Path(self.demo["audit_dir"]) / "s-demo0002.jsonl"
-        with trail.open("a", encoding="utf-8") as f:
-            for seq, event, extra in ((900, "agent_start", {}),
-                                      (901, "tool_result", {"tool": "submit_story", "status": "changes_requested"}),
-                                      (902, "agent_start", {}),
-                                      (903, "tool_result", {"tool": "submit_story", "status": "pending"})):
-                f.write(json.dumps({"seq": seq, "ts": "2099-01-01T00:00:00+00:00", "event": event,
-                                    "session": "s-demo0002", "agent": "code_analysis", **extra}) + "\n")
+
+        def send_back_and_ask_again(seq: int) -> None:
+            with trail.open("a", encoding="utf-8") as f:
+                for n, (event, extra) in enumerate((
+                        ("agent_start", {}),
+                        ("tool_result", {"tool": "submit_story", "status": "changes_requested"}),
+                        ("agent_start", {}),
+                        ("tool_result", {"tool": "submit_story", "status": "pending"}))):
+                    f.write(json.dumps({"seq": seq + n, "ts": "2099-01-01T00:00:00+00:00",
+                                        "event": event, "session": "s-demo0002",
+                                        "agent": "code_analysis", **extra}) + "\n")
+
+        send_back_and_ask_again(900)
         gate = self.client.get("/api/runs/s-demo0002").json()["gate"]
-        self.assertEqual((gate["round"], gate["can_send_back"]), (2, False))
+        self.assertEqual((gate["round"], gate["max_rounds"], gate["can_send_back"]), (2, 3, True))
+        send_back_and_ask_again(910)
+        gate = self.client.get("/api/runs/s-demo0002").json()["gate"]
+        self.assertEqual((gate["round"], gate["can_send_back"]), (3, False))
         back = self.client.post("/api/runs/s-demo0002/gate", json={"action": "send_back", "comment": "More"})
         self.assertEqual(back.status_code, 422)
         self.assertIn("No story round is left", back.json()["detail"])

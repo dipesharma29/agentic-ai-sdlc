@@ -1,6 +1,6 @@
 """Dev team: the AI SDLC MVP, a team of agents that turns a task into a reviewed pull request.
 
-    Orchestrator -> [ Code Analysis + story review ] x up to 2
+    Orchestrator -> [ Code Analysis + story review ] x up to 3
                  -> [ Architecture + architecture review ] x up to 2
                  -> [ Coding -> Testing -> Code Review + PR review ] x up to 3
 

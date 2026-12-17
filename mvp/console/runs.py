@@ -323,10 +323,11 @@ def _proposal(args: dict, result: dict, locked: dict[str, dict]) -> dict:
     results list only the ids, so they fall back to the arguments."""
     from_result = story_items(result.get("stories"))
     stories = from_result or _with_locked(story_items(args.get("stories"), from_args=True), locked)
-    warnings = result.get("plain_language_warnings")
+    warnings, sizes = result.get("plain_language_warnings"), result.get("size_warnings")
     return {"feature_summary": _text(result.get("feature_summary") or args.get("feature_summary")),
             "stories": stories,
-            "plain_language_warnings": [str(w) for w in warnings] if isinstance(warnings, list) else []}
+            "plain_language_warnings": [str(w) for w in warnings] if isinstance(warnings, list) else [],
+            "size_warnings": [str(w) for w in sizes] if isinstance(sizes, list) else []}
 
 
 def _choices(record: dict) -> dict[str, dict]:
@@ -509,7 +510,8 @@ def _multi_version(number: int, ts, shown: dict) -> dict:
             "feature_summary": shown["feature_summary"],
             "stories": [{**s, "decision": None, "verdict": "pending", "comment": "", "edited": ""}
                         for s in shown["stories"]],
-            "plain_language_warnings": shown["plain_language_warnings"], "multi": True}
+            "plain_language_warnings": shown["plain_language_warnings"],
+            "size_warnings": shown["size_warnings"], "multi": True}
 
 
 def _old_version(number: int, ts, args: dict) -> dict:
@@ -522,7 +524,7 @@ def _old_version(number: int, ts, args: dict) -> dict:
             "final_text": gate_logic.format_story(args.get("user_story"), args.get("acceptance_criteria"),
                                                   args.get("out_of_scope")),
             "feature_summary": "", "stories": [_old_story(args)], "plain_language_warnings": [],
-            "multi": False}
+            "size_warnings": [], "multi": False}
 
 
 def _decide(version: dict, record: dict, outcome: dict, locked: dict[str, dict]) -> None:
@@ -802,12 +804,15 @@ def _story_text(hint: str) -> str:
     return hint.split("\n\n", 1)[1].strip() if "\n\n" in hint else hint.strip()
 
 
-def story_gate(feature_summary: str, stories: list[dict], warnings: list[str], text: str) -> dict:
+def story_gate(feature_summary: str, stories: list[dict], warnings: list[str], text: str,
+               size_warnings: list[str] | None = None) -> dict:
     """The gate's "story" object. user_story, acceptance_criteria and out_of_scope are the
-    first story's, for older clients."""
+    first story's, for older clients. size_warnings name stories that still have more
+    acceptance criteria than gate_logic.MAX_CRITERIA_PER_STORY ("S1: 3 acceptance criteria")."""
     first = stories[0] if stories else story_item({}, 0)
     return {"feature_summary": feature_summary, "stories": stories,
-            "plain_language_warnings": warnings, "text": text,
+            "plain_language_warnings": warnings, "size_warnings": list(size_warnings or []),
+            "text": text,
             "user_story": first["user_story"], "acceptance_criteria": first["acceptance_criteria"],
             "out_of_scope": first["out_of_scope"]}
 
@@ -847,7 +852,8 @@ def gate_from_session(session: dict) -> dict | None:
     if kind == "story":
         found = _proposal(oargs, shown, {})
         story = story_gate(found["feature_summary"], found["stories"], found["plain_language_warnings"],
-                           _story_text(hint) or format_stories(found["feature_summary"], found["stories"]))
+                           _story_text(hint) or format_stories(found["feature_summary"], found["stories"]),
+                           found["size_warnings"])
         return _gate(kind, tool, call.get("id"), story=story)
     if kind == "architecture":
         def pick(key):
@@ -880,7 +886,7 @@ def gate_from_trail(records: list[dict]) -> dict | None:
                                [{k: s[k] for k in ("id", "title", "user_story", "acceptance_criteria",
                                                    "out_of_scope", "technical_notes", "locked")}
                                 for s in v["stories"]],
-                               v["plain_language_warnings"], v["final_text"])
+                               v["plain_language_warnings"], v["final_text"], v["size_warnings"])
         return _gate(kind, tool, None, story=story)
     if kind == "architecture":
         result = next((_result(r) for r in reversed(records) if _pending(r, "submit_architecture")), {})
@@ -1456,7 +1462,8 @@ def all_stories(runs: dict[str, list[dict]]) -> list[dict]:
                         "proposed_at": v["proposed_at"], "decided_at": v["decided_at"],
                         "final_text": v["final_text"], "feature_summary": v["feature_summary"],
                         "stories": v["stories"],
-                        "plain_language_warnings": v["plain_language_warnings"]})
+                        "plain_language_warnings": v["plain_language_warnings"],
+                        "size_warnings": v["size_warnings"]})
     return sorted(out, key=lambda s: (str(s["proposed_at"] or ""), s["version"]), reverse=True)
 
 
