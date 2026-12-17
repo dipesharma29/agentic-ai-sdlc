@@ -158,16 +158,25 @@ class SubmitStories(GateToolsTest):
         self.assertEqual(ctx.state[L.SPLIT_REFUSALS], 0, "the count starts again next round")
 
     def test_stories_split_small_enough_go_straight_to_the_human(self):
-        two = ["Only future visits are shown", "The earliest visit comes first"]
-        result, ctx = self.open_gate([story("S1", acceptance_criteria=two), story("S2")])
+        result, ctx = self.open_gate([
+            story("S1", acceptance_criteria=["Only future visits are shown"]),
+            story("S2", acceptance_criteria=["An unknown pet gives a clear not-found message"])])
         self.assertEqual(result["status"], "pending")
         self.assertEqual(ctx.asked[0]["payload"]["size_warnings"], [])
         self.assertIsNone(ctx.state.get(self.logic.SPLIT_REFUSALS) or None)
 
+    def test_two_criteria_in_one_story_are_two_stories(self):
+        # Prachi's example: the not-found rule is its own story, not a second criterion.
+        two = ["Only future visits are shown", "An unknown pet gives a clear not-found message"]
+        result, ctx = self.open_gate([story("S1", acceptance_criteria=two)])
+        self.assertEqual((result["status"], result["too_big"]), ("error", ["S1: 2 acceptance criteria"]))
+        self.assertIn("with one acceptance criterion", result["message"])
+        self.assertEqual(ctx.asked, [])
+
     def test_the_size_limit_is_stated_where_the_model_reads_it(self):
         # ADK builds the model's function declaration from the docstring, and the prompt
         # sets the target: both must state the limit the code enforces.
-        limit = f"at most {self.logic.MAX_CRITERIA_PER_STORY} acceptance criteria"
+        limit = self.logic.criteria_limit()
         self.assertIn(limit, " ".join(self.gates.submit_stories.__doc__.split()))
         prompts = importlib.import_module("dev_team.prompts")
         self.assertIn(limit, " ".join(prompts.ANALYST.split()))

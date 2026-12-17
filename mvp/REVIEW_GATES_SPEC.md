@@ -53,6 +53,8 @@ Orchestrator -> [ Code Analysis + story review ] x up to 3
 | `MAX_REVIEW_ROUNDS` | 3 (unchanged) |
 | `MAX_STORIES` | 5 |
 | `MAX_JARGON_REFUSALS` | 2, per story round |
+| `MAX_CRITERIA_PER_STORY` | 1: every rule is a story of its own, with its own acceptance criterion |
+| `MAX_SPLIT_REFUSALS` | 2, per story round; after that a bigger story reaches the human with a size warning |
 
 New state keys, all added to `RUN_KEYS`:
 - `design_verdict`, `design_feedback`, `design_round`, `design_asked`, `approved_design`;

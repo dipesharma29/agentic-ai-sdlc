@@ -52,7 +52,7 @@ Each row below was checked by executing something, not by reading the code.
 | `mvp/` layout | 8 December 2026: the container builds and starts from `mvp/`. ADK lists `dev_team` (plus the known copies inside the agents' clone, see TODO.md). The key and clone paths resolve; `semantic_search` and the feedback store work; `ruff check .` is clean |
 | Lint | Clean: `ruff check .` |
 | AI DLC console | 11 December 2026, `mvp/console/` (FastAPI + React, see `console/SPEC.md` and `console/DESIGN.md`), served on port 8090 by the `console` compose service. Started a real clinic-api run from the console (session `s-3de8bed4`, the vets task): the timeline updated live, the run stopped at the story gate with the story, criteria, out of scope and round 1 of 2, and Usage priced it at $0.014 (estimate from list prices). Gate answers through the console, the PR-gate send-back and the story file in the target repo are covered by unit tests with a fake model and a fake ADK, but **not yet seen live** |
-| Review gates v2, live | 17 December 2026, clinic-api, `gemini-3.5-flash-lite` with Code Review on `gemini-3.5-flash`, driven through the console's API. Session `s-9158df75`, the upcoming-appointments task. **Round 1:** Code Analysis sent one story with three acceptance criteria, the not-found rule among them (before the size check below existed). Sent back asking for a split, it returned three one-criterion stories in plain language, with endpoints and status codes only in the technical notes. **Round 2 of 3:** two approved (locked), one sent back again; it split out a fourth story. **Round 3 of 3:** the console offered no send-back, and one sent through the API was refused with 422 ("No story round is left"). All four approved. **Architecture review** opened before any Coding (no `coding` record in the trail yet), with ADR 0003 and the architecture document in its file list; approved. **PR review, round 1 of 3:** 29 of 29 tests passed, marked as run after the last change, with the new test file and all 29 cases listed. Code Review took 31 s. **Sent back with a comment:** the answer reached ADK as `confirmed: false`, Coding ran a second round, and the PR review reopened at round 2 of 3. **Rejected:** the run stopped; nothing was pushed (no new pull request, no `agent/` branch on the remote). Session `s-6cdac517`, a reschedule task with four rules, after the size check: two stories of two criteria each on the first try, no refusal needed; rejected at the story review |
+| Review gates v2, live | 17 December 2026, clinic-api, `gemini-3.5-flash-lite` with Code Review on `gemini-3.5-flash`, driven through the console's API. Session `s-9158df75`, the upcoming-appointments task. **Round 1:** Code Analysis sent one story with three acceptance criteria, the not-found rule among them (before the size check below existed). Sent back asking for a split, it returned three one-criterion stories in plain language, with endpoints and status codes only in the technical notes. **Round 2 of 3:** two approved (locked), one sent back again; it split out a fourth story. **Round 3 of 3:** the console offered no send-back, and one sent through the API was refused with 422 ("No story round is left"). All four approved. **Architecture review** opened before any Coding (no `coding` record in the trail yet), with ADR 0003 and the architecture document in its file list; approved. **PR review, round 1 of 3:** 29 of 29 tests passed, marked as run after the last change, with the new test file and all 29 cases listed. Code Review took 31 s. **Sent back with a comment:** the answer reached ADK as `confirmed: false`, Coding ran a second round, and the PR review reopened at round 2 of 3. **Rejected:** the run stopped; nothing was pushed (no new pull request, no `agent/` branch on the remote). Session `s-6cdac517`, a reschedule task with four rules, with a limit of 2 criteria: two stories of two criteria each, "not found" sharing a story with the main rule; rejected. Session `s-1e557db0`, the same task with the limit at 1: Code Analysis first sent one story with four criteria, `submit_stories` refused it ("S1: 4 acceptance criteria"), and it came back as four one-criterion stories in plain language, "not found" among them as a story of its own; rejected at the story review |
 | ADK start-up | `adk web` now serves `/opt/agents`, where compose mounts `dev_team` alone. Serving `/app/mvp` made every `/list-apps` walk `console/web/node_modules` and the workspace clones (5 minutes, then 37 s); it now takes 0.2 s and lists only `dev_team` |
 | Sample-site suite | `python mvp/sample_site/run_checks.py`: builds, runs the tests, then runs `ruff check` on the sample site with CI's rules. The container has ruff; on the host the lint step is skipped with a notice. It also passes under the stripped test environment |
 | `mvp/dev_team/tools.py` | Imports on the standard library alone, with no ADK present |
@@ -93,9 +93,12 @@ Each row below was checked by executing something, not by reading the code.
   - Rounds count gate openings, which fixes the uncapped story send-back from PR #12.
     Up to 3 story rounds: a human can send stories back twice, and the third version
     can only be approved, edited or dropped.
-  - Story size: a story with more than 2 acceptance criteria (`MAX_CRITERIA_PER_STORY`)
-    is refused with "split it", up to 2 times per story round; after that it reaches the
-    human with a size warning on its card, so a run is never stuck on the check.
+  - Story size: one acceptance criterion per story (`MAX_CRITERIA_PER_STORY = 1`), as the
+    product owner asked on 15 December: every rule, such as "an unknown pet gives a clear
+    not-found message", is a story of its own. A story with more is refused with "split
+    it", up to 2 times per story round; after that it reaches the human with a size
+    warning on its card, so a run is never stuck on the check. A request with more rules
+    than `MAX_STORIES` (5) cannot meet both limits; it ends at the human with warnings.
   - Architecture and PR reviews: approving while a comment is typed, with a send-back
     still possible, asks first ("Send back instead", "Approve anyway", "Cancel"). On
     17 December a comment meant as a send-back was sent as an approval, and clinic-api
@@ -181,13 +184,11 @@ Each row below was checked by executing something, not by reading the code.
 9. **Code Analysis does not reproduce a reported bug before writing a story** (rehearsal
    2). The story gate caught it, but only because the human checked.
 10. **Review gates v2, partly proven live.** Vertex accepted the inlined `submit_stories`
-   schema, and flash-lite writes plain language and splits a request when told to (two
-   live runs, 17 December 2026). **Not yet seen live:** the size check refusing a story
-   (it was not needed in the one run after it existed; unit tests cover it), the jargon
+   schema; flash-lite writes plain language, and the size check's refusal made it split
+   a four-rule request into four stories (three live runs, 17 December 2026). **Not yet
+   seen live:** the size warning after two refusals (unit tests cover it), the jargon
    refusal, an architecture send-back, approving a v2 pull request through to GitHub, and
-   the approve-with-comment confirmation in a browser (frontend tests cover it). With a
-   limit of 2 criteria, "not found" can still share a story with the main rule;
-   `MAX_CRITERIA_PER_STORY = 1` would split it out.
+   the approve-with-comment confirmation in a browser (frontend tests cover it).
 11. **`SequentialAgent` and `LoopAgent` are deprecated** in ADK 2.15 in favour of
    `Workflow`. They work in the pinned version. Migration is not started.
 

@@ -243,7 +243,8 @@ class StoriesOutcome(unittest.TestCase):
 
 
 class StorySize(unittest.TestCase):
-    """A story small enough to accept on its own has at most MAX_CRITERIA_PER_STORY criteria."""
+    """A story small enough to accept on its own has at most MAX_CRITERIA_PER_STORY criteria:
+    one, as the product owner asked (every rule is a story of its own)."""
 
     def items(self, *counts, locked=()):
         return [{"id": f"S{i}", "locked": f"S{i}" in locked,
@@ -251,10 +252,10 @@ class StorySize(unittest.TestCase):
                 for i, c in enumerate(counts, start=1)]
 
     def test_only_stories_over_the_limit_are_named(self):
-        self.assertEqual(logic.MAX_CRITERIA_PER_STORY, 2)
-        self.assertEqual(logic.stories_too_big(self.items(1, 2, 3, 5)),
-                         ["S3: 3 acceptance criteria", "S4: 5 acceptance criteria"])
-        self.assertEqual(logic.stories_too_big(self.items(0, 1, 2)), [])
+        self.assertEqual(logic.MAX_CRITERIA_PER_STORY, 1)
+        self.assertEqual(logic.stories_too_big(self.items(1, 2, 1, 5)),
+                         ["S2: 2 acceptance criteria", "S4: 5 acceptance criteria"])
+        self.assertEqual(logic.stories_too_big(self.items(0, 1, 1)), [])
 
     def test_a_locked_story_is_never_flagged(self):
         # A human already approved it; it cannot be changed, so it is not the agent's to split.
@@ -262,8 +263,13 @@ class StorySize(unittest.TestCase):
                          ["S2: 3 acceptance criteria"])
 
     def test_the_limit_can_be_given(self):
-        self.assertEqual(logic.stories_too_big(self.items(2), max_criteria=1),
-                         ["S1: 2 acceptance criteria"])
+        self.assertEqual(logic.stories_too_big(self.items(2, 3), max_criteria=2),
+                         ["S2: 3 acceptance criteria"])
+
+    def test_the_limit_in_words(self):
+        self.assertEqual(logic.criteria_limit(), "one acceptance criterion")
+        self.assertEqual(logic.criteria_limit(1), "one acceptance criterion")
+        self.assertEqual(logic.criteria_limit(3), "at most 3 acceptance criteria")
 
     def test_the_refusal_count_belongs_to_one_run(self):
         self.assertEqual(logic.MAX_SPLIT_REFUSALS, 2)

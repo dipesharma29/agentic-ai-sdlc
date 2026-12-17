@@ -43,11 +43,13 @@ MAX_STORIES = 5
 MAX_JARGON_REFUSALS = 2
 JARGON_REFUSALS = "jargon_refusals"
 # At most this many acceptance criteria per story, so each story is small enough for a
-# product owner to accept on its own ("a pet that does not exist gives a clear not-found
-# message" is a story of its own, not a third criterion of a bigger one). submit_stories
-# refuses a bigger story up to MAX_SPLIT_REFUSALS times per story round; after that it lets
-# it through and shows the human a size warning, so a run can never be stuck on it.
-MAX_CRITERIA_PER_STORY = 2
+# product owner to accept on its own. 1, as the product owner asked on 15 December: every
+# rule is a story with its own acceptance criterion ("a pet that does not exist gives a
+# clear not-found message" is a story of its own, not a second criterion of a bigger one).
+# submit_stories refuses a bigger story up to MAX_SPLIT_REFUSALS times per story round;
+# after that it lets it through and shows the human a size warning, so a run can never be
+# stuck on it (a request with more rules than MAX_STORIES cannot meet both limits).
+MAX_CRITERIA_PER_STORY = 1
 MAX_SPLIT_REFUSALS = 2
 SPLIT_REFUSALS = "split_refusals"
 # Every story approved so far (a list of story dicts). Approved stories are locked: a later
@@ -346,6 +348,14 @@ def stories_jargon(stories: list[dict]) -> list[str]:
                           s["out_of_scope"]])
         findings += [f"{s['id']}: '{term}'" for term in jargon(text)]
     return findings
+
+
+def criteria_limit(max_criteria: int = MAX_CRITERIA_PER_STORY) -> str:
+    """The size limit in words: "one acceptance criterion", or "at most 3 acceptance
+    criteria". The tool's docstring and the Code Analysis prompt state it in these words."""
+    if max_criteria == 1:
+        return "one acceptance criterion"
+    return f"at most {max_criteria} acceptance criteria"
 
 
 def stories_too_big(stories: list[dict], max_criteria: int = MAX_CRITERIA_PER_STORY) -> list[str]:

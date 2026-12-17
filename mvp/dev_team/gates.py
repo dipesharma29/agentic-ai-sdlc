@@ -216,11 +216,11 @@ def _refuse_stories(state, too_big: list[str], findings: list[str]) -> dict | No
         state[logic.SPLIT_REFUSALS] = splits + 1
         return {"status": "error", "too_big": too_big,
                 "message": "Each story must be small enough for a product owner to accept on "
-                           f"its own, with at most {logic.MAX_CRITERIA_PER_STORY} acceptance "
-                           "criteria. Split these into separate stories, each with its own id "
-                           f"and its own criteria: {'; '.join(too_big)}. A rule such as 'a pet "
-                           "that does not exist gives a clear not-found message' is a story of "
-                           "its own. Then call submit_stories again."}
+                           f"its own, with {logic.criteria_limit()}. Split these into separate "
+                           "stories, each with its own id, so that every rule is a story: "
+                           f"{'; '.join(too_big)}. A rule such as 'a pet that does not exist "
+                           "gives a clear not-found message' is a story of its own. Then call "
+                           "submit_stories again."}
     refusals = state.get(logic.JARGON_REFUSALS) or 0
     if findings and refusals < logic.MAX_JARGON_REFUSALS:
         state[logic.JARGON_REFUSALS] = refusals + 1
@@ -240,7 +240,7 @@ def submit_stories(feature_summary: str, stories: list[Story], tool_context: Too
     Args:
         feature_summary: one or two plain sentences on what the stories add up to.
         stories: 1 to 5 small, independent stories, in plain business language, each with
-            at most 2 acceptance criteria (a bigger story is refused: split it). Files,
+            one acceptance criterion (a story with more is refused: split it). Files,
             endpoints and status codes go only in technical_notes.
     """
     state = tool_context.state
