@@ -100,7 +100,12 @@ orchestrator = Agent(
     # Code-level rules: a new run never inherits an old verdict, and always has a branch.
     before_agent_callback=gates.start_run,
     after_agent_callback=gates.ensure_branch,
+    before_model_callback=gates.limit_model_calls,
 )
+
+# Every agent after the Orchestrator touches the clone only on its run's own branch, and
+# runs the tests a limited number of times per turn. Both are checks in code.
+OWN_BRANCH_AND_TEST_LIMIT = [gates.require_own_branch, gates.limit_test_runs]
 
 analyst = Agent(
     name="code_analysis",
@@ -113,6 +118,8 @@ analyst = Agent(
     tools=[*READ_TOOLS, tools.run_tests, gates.InlineSchemaTool(gates.submit_stories)],
     output_key="analysis",
     before_agent_callback=gates.require_not_blocked,
+    before_tool_callback=OWN_BRANCH_AND_TEST_LIMIT,
+    before_model_callback=gates.limit_model_calls,
     after_tool_callback=gates.remember_tests,
     after_agent_callback=gates.end_story_loop,
 )
@@ -128,6 +135,8 @@ architect = Agent(
     tools=[*READ_TOOLS, tools.write_doc, gates.submit_architecture],
     output_key="architecture",
     before_agent_callback=gates.start_design_round,
+    before_tool_callback=gates.require_own_branch,
+    before_model_callback=gates.limit_model_calls,
     # Ends the design loop, and blocks the run if no design was submitted.
     after_agent_callback=gates.end_design_loop,
 )
@@ -137,8 +146,14 @@ developer = Agent(
     model=_model(TEAM_MODEL),
     description="Implements the planned change and runs the tests.",
     instruction=prompts.DEVELOPER,
-    tools=[*READ_TOOLS, tools.edit_file, tools.create_file, tools.run_tests, tools.show_changes],
+    # edit_new_test: Coding may create test files, so it must be able to fix one it created
+    # (a lint error, say). Without it, one long line in its own test file could not be fixed
+    # and Coding re-ran the tests 40 times. Committed tests stay protected.
+    tools=[*READ_TOOLS, tools.edit_file, tools.create_file, tools.edit_new_test,
+           tools.run_tests, tools.show_changes],
     output_key="implementation",
+    before_tool_callback=OWN_BRANCH_AND_TEST_LIMIT,
+    before_model_callback=gates.limit_model_calls,
     after_tool_callback=gates.remember_tests,
     # Also lifts the hold on approval that a PR send-back set (a new round has begun).
     before_agent_callback=gates.start_build_round,
@@ -152,6 +167,8 @@ tester = Agent(
     tools=[*READ_TOOLS, tools.create_file, tools.edit_new_test, tools.run_tests],
     output_key="test_report",
     before_agent_callback=gates.require_approved,
+    before_tool_callback=OWN_BRANCH_AND_TEST_LIMIT,
+    before_model_callback=gates.limit_model_calls,
     after_tool_callback=gates.remember_tests,
 )
 
@@ -169,8 +186,10 @@ reviewer = Agent(
     ],
     output_key="review",
     before_agent_callback=gates.require_approved,
-    # Code-level rule: no PR unless this agent approved in this run.
-    before_tool_callback=require_review_approval,
+    # Code-level rules: its own branch, the test limit, and no PR unless this agent
+    # approved in this run.
+    before_tool_callback=[*OWN_BRANCH_AND_TEST_LIMIT, require_review_approval],
+    before_model_callback=gates.limit_model_calls,
     # Saves the human's answer at the PR gate to the feedback store; a rejection with a
     # reason sends the work back to Coding (pr_feedback).
     after_tool_callback=[gates.remember_tests, gates.record_pr_decision],

@@ -345,5 +345,79 @@ class TestSection(unittest.TestCase):
         self.assertIn("- Tests timed out", text)
 
 
+
+class RunBranch(unittest.TestCase):
+    """branch_action: a run touches the shared clone only on its own branch."""
+
+    def test_on_its_own_branch_the_run_goes_on(self):
+        self.assertEqual(logic.branch_action("agent/a", "agent/a", clean=False), ("ok", None))
+
+    def test_another_branch_with_nothing_uncommitted_is_switched_back(self):
+        self.assertEqual(logic.branch_action("agent/a", "agent/b", clean=True), ("switch", None))
+        self.assertEqual(logic.branch_action("agent/a", "main", clean=True), ("switch", None))
+
+    def test_another_runs_uncommitted_work_is_never_touched(self):
+        action, why = logic.branch_action("agent/a", "agent/b", clean=False)
+        self.assertEqual(action, "refuse")
+        self.assertIn("Another run is using the clone", why)
+
+    def test_a_run_without_a_recorded_branch_may_do_nothing(self):
+        for missing in (None, "", 3, ["agent/a"]):
+            with self.subTest(run_branch=missing):
+                action, why = logic.branch_action(missing, "agent/a", clean=True)
+                self.assertEqual(action, "refuse")
+                self.assertIn("no recorded working branch", why)
+
+    def test_a_new_run_starts_without_the_last_runs_branch_or_counts(self):
+        for key in (logic.RUN_BRANCH, logic.MODEL_CALLS, logic.TEST_RUNS):
+            self.assertIn(key, logic.RUN_KEYS)
+
+
+class TurnLimits(unittest.TestCase):
+    """count_turn and turn_key: model calls and test runs per agent turn, counted in code."""
+
+    def test_each_round_is_its_own_turn(self):
+        self.assertEqual(logic.turn_key("coding", {logic.BUILD_ROUND: 2}), "coding:2")
+        self.assertEqual(logic.turn_key("code_analysis", {logic.STORY_ROUND: 3}), "code_analysis:3")
+        self.assertEqual(logic.turn_key("architecture", {logic.DESIGN_ROUND: 1}), "architecture:1")
+        self.assertEqual(logic.turn_key("orchestrator", {logic.BUILD_ROUND: 2}), "orchestrator:0")
+        self.assertEqual(logic.turn_key("coding", {logic.BUILD_ROUND: "2"}), "coding:0")
+        self.assertEqual(logic.turn_key("coding", {logic.BUILD_ROUND: True}), "coding:0")
+
+    def test_calls_up_to_the_limit_are_allowed_and_counted(self):
+        counts = None
+        for _ in range(3):
+            counts, allowed = logic.count_turn(counts, "coding:1", 3)
+            self.assertTrue(allowed)
+        self.assertEqual(counts, {"coding:1": 3})
+
+    def test_a_call_over_the_limit_is_refused_and_not_counted(self):
+        counts, allowed = logic.count_turn({"coding:1": 3}, "coding:1", 3)
+        self.assertFalse(allowed)
+        self.assertEqual(counts, {"coding:1": 3})
+
+    def test_a_new_round_starts_from_zero(self):
+        counts, allowed = logic.count_turn({"coding:1": 3}, "coding:2", 3)
+        self.assertTrue(allowed)
+        self.assertEqual(counts, {"coding:1": 3, "coding:2": 1})
+
+    def test_the_callers_counts_are_not_changed_in_place(self):
+        before = {"coding:1": 1}
+        logic.count_turn(before, "coding:1", 3)
+        self.assertEqual(before, {"coding:1": 1})
+
+    def test_bad_stored_counts_start_over(self):
+        for stored in (None, [], "x", {"coding:1": "9"}):
+            with self.subTest(stored=stored):
+                _, allowed = logic.count_turn(stored, "coding:1", 1)
+                self.assertTrue(allowed)
+
+    def test_the_limits_are_well_above_a_normal_turn_and_below_the_stuck_one(self):
+        # Measured: a normal turn used at most 32 model calls and 7 test runs; the stuck
+        # Coding turn of 18 December used 137 and 40.
+        self.assertTrue(32 < logic.MAX_MODEL_CALLS_PER_TURN < 137)
+        self.assertTrue(7 < logic.MAX_TEST_RUNS_PER_TURN < 40)
+
+
 if __name__ == "__main__":
     unittest.main()

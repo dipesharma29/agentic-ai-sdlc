@@ -782,6 +782,37 @@ def trail_gate(records: list[dict]) -> str | None:
     return None
 
 
+# A gate nobody answered for this long is expired: it cannot be answered, and it does not
+# keep a new run from starting. A paused run holds the team's one clone, and an answer days
+# later would act on a clone other runs have used since. GATE_TTL_HOURS overrides it.
+GATE_TTL_HOURS = 24.0
+
+
+def last_activity(records: list[dict], session: dict | None) -> datetime | None:
+    """When the run last did anything: the later of the trail's last record and the ADK
+    session's lastUpdateTime (epoch seconds). None when neither says."""
+    times = []
+    for r in reversed(records):
+        try:
+            when = datetime.fromisoformat(str(r.get("ts")))
+        except ValueError:
+            continue
+        times.append(when if when.tzinfo else when.replace(tzinfo=UTC))
+        break
+    stamp = (session or {}).get("lastUpdateTime")
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > 0:
+        times.append(datetime.fromtimestamp(stamp, UTC))
+    return max(times) if times else None
+
+
+def gate_expired(records: list[dict], session: dict | None, now: datetime,
+                 ttl_hours: float = GATE_TTL_HOURS) -> bool:
+    """Whether an open gate has waited longer than ttl_hours. Unknown age is not expired:
+    without a time to go by, the gate stays answerable as before."""
+    since = last_activity(records, session)
+    return since is not None and (now - since).total_seconds() > ttl_hours * 3600
+
+
 def pending_confirmation(session: dict) -> dict | None:
     """The latest adk_request_confirmation call in an ADK session that has no answer yet.
     The same rule as call_agent.pending_approval."""

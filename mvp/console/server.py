@@ -38,6 +38,20 @@ def web_dir() -> Path | None:
     return None
 
 
+# What an open run is doing, for the message that refuses a second run.
+OPEN_WHAT = {"running": "running", "story": "waiting at the story review",
+             "architecture": "waiting at the architecture review", "pr": "waiting at the PR review"}
+
+
+def _ttl_hours(value: str | None) -> float:
+    """GATE_TTL_HOURS as a positive number of hours; anything else is the default."""
+    try:
+        hours = float(value) if value else runs.GATE_TTL_HOURS
+    except ValueError:
+        return runs.GATE_TTL_HOURS
+    return hours if hours > 0 else runs.GATE_TTL_HOURS
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
@@ -60,6 +74,8 @@ class Console:
         self.prices_path = prices_path
         self.spawn = spawn
         self.lock = threading.RLock()  # re-entrant: tests drive a run inside answer()
+        self.gate_ttl_hours = _ttl_hours(os.getenv("GATE_TTL_HOURS"))
+        self.clock: Callable[[], datetime] = lambda: datetime.now(UTC)  # tests set it
         self.driving: dict[str, dict] = {}
         self.answered: set[str] = set()
         # An older trail's messages from ADK, for its replay: (trail length, messages).
@@ -126,8 +142,16 @@ class Console:
                 return runs.gate_from_session(found[1]), found[1]
         return runs.gate_from_trail(records), None
 
+    def expired(self, records: list[dict], session: dict | None) -> bool:
+        """Whether a run's open gate has waited longer than GATE_TTL_HOURS."""
+        return runs.gate_expired(records, session, self.clock(), self.gate_ttl_hours)
+
     def summarise(self, run_id: str, records: list[dict], gate, session, full=False) -> dict:
         info = self.info(run_id)
+        # An expired gate is shown as no gate: it cannot be answered (see answer()).
+        expired = bool(gate) and not info.get("driving") and self.expired(records, session)
+        if expired:
+            gate = None
         gate = runs.with_rounds(gate, records)
         live = {"gate": gate, "driving": bool(info.get("driving")),
                 "task": info.get("task") or (runs.session_task(session) if session else ""),
@@ -136,6 +160,8 @@ class Console:
         out["last_error"] = info.get("last_error")
         if out["last_error"] and out["status"] == "finished" and not records:
             out["status"] = "failed"
+        if expired:
+            out["status"] = "expired"
         return out
 
     # ------------------------------------------------------------ queries
@@ -227,7 +253,40 @@ class Console:
 
     # ------------------------------------------------------------ commands
 
+    def open_run(self) -> tuple[str, str] | None:
+        """(run id, what it is doing) for a run that still holds the team's one clone: one
+        this console is driving, or one whose gate ADK can still resume and that has not
+        expired. A gate known only from a trail cannot be resumed, so it holds nothing."""
+        for run_id, info in self.driving.items():
+            if info.get("driving"):
+                return run_id, "running"
+        try:
+            sessions = self.client.list_sessions()
+        except AdkError:
+            return None  # start() then reports ADK unreachable
+        trails = self.trails()
+        for _, s in sessions:
+            run_id = s.get("id")
+            records = runs.load_trail(trails[run_id]) if run_id in trails else []
+            if records and not runs.trail_gate(records):
+                continue  # the trail shows no gate waiting: no need to ask ADK
+            session = self.session_or_none(run_id)
+            gate = runs.gate_from_session(session) if session else None
+            if gate and not self.expired(records, session):
+                return run_id, gate["kind"]
+        return None
+
     def start(self, task: str) -> str:
+        with self.lock:
+            busy = self.open_run()
+            if busy:
+                run_id, doing = busy
+                raise HTTPException(409, f"Run {run_id} is still open ({OPEN_WHAT.get(doing, doing)}). "
+                                         "Answer or reject it before starting another run: every run "
+                                         "works in the same clone of the repository.")
+            return self._start(task)
+
+    def _start(self, task: str) -> str:
         run_id = "s-" + uuid.uuid4().hex[:8]
         try:
             self.client.create_session(run_id)
@@ -252,9 +311,14 @@ class Console:
                     raise HTTPException(409, "No gate is pending: ADK does not know this session")
                 raise HTTPException(404, f"No run {run_id}")
             user, session = found
-            gate = runs.with_rounds(runs.gate_from_session(session), self.records(run_id))
+            records = self.records(run_id)
+            gate = runs.with_rounds(runs.gate_from_session(session), records)
             if not gate:
                 raise HTTPException(409, "No gate is pending in this run")
+            if self.expired(records, session):
+                raise HTTPException(409, f"This gate expired: nobody answered it for more than "
+                                         f"{self.gate_ttl_hours:g} hours, and other runs may have "
+                                         "used the clone since. Start a new run instead.")
             if body.get("call_id") and body["call_id"] != gate["call_id"]:
                 raise HTTPException(409, "The gate changed since the page loaded: reload it")
             if gate["call_id"] in self.answered:

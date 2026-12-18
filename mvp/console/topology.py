@@ -96,7 +96,7 @@ def _static() -> list[dict]:
         ("code_analysis", "define_story", 0, TEAM_MODEL, [*read, "run_tests", "submit_stories"]),
         ("architecture", "define_design", 0, TEAM_MODEL, [*read, "write_doc", "submit_architecture"]),
         ("coding", "build_and_verify", 0, TEAM_MODEL,
-         [*read, "edit_file", "create_file", "run_tests", "show_changes"]),
+         [*read, "edit_file", "create_file", "edit_new_test", "run_tests", "show_changes"]),
         ("testing", "build_and_verify", 1, TEAM_MODEL,
          [*read, "create_file", "edit_new_test", "run_tests"]),
         ("code_review", "build_and_verify", 2, REVIEW_MODEL,

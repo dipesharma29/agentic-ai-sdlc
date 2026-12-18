@@ -11,6 +11,7 @@ describe("run status badges", () => {
     ["finished", "Finished", "neutral"],
     ["stopped", "Stopped", "stopped"],
     ["failed", "Failed", "danger"],
+    ["expired", "Gate expired", "stopped"],
   ])("%s -> %s (%s)", (status, label, family) => {
     expect(runBadge(status)).toEqual({ label, family });
   });
@@ -21,7 +22,7 @@ describe("run status badges", () => {
     expect(needsHuman("waiting_story")).toBe(true);
     expect(needsHuman("waiting_pr")).toBe(true);
     expect(needsHuman("running")).toBe(false);
-    for (const s of ["running", "pr_opened", "committed", "finished", "stopped", "failed"]) {
+    for (const s of ["running", "pr_opened", "committed", "finished", "stopped", "failed", "expired"]) {
       expect(runBadge(s).family).not.toBe("warning");
     }
   });
@@ -29,6 +30,9 @@ describe("run status badges", () => {
     expect(isActive("running")).toBe(true);
     expect(isActive("waiting_pr")).toBe(true);
     expect(isActive("finished")).toBe(false);
+    // An expired gate can no longer be answered: nothing for a human to do.
+    expect(isActive("expired")).toBe(false);
+    expect(needsHuman("expired")).toBe(false);
   });
 });
 

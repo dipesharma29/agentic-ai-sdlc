@@ -467,6 +467,71 @@ def create_branch(name: str) -> dict:
     return result
 
 
+def is_clean() -> bool:
+    """Whether the clone has no uncommitted changes. A git failure counts as not clean."""
+    status = _git("status", "--porcelain")
+    return status.returncode == 0 and not status.stdout.strip()
+
+
+def park_leftovers(note: str) -> dict:
+    """Set aside what an earlier run left uncommitted, so the next run starts from a clean
+    clone. Code calls this when a run starts; it is never an agent's tool.
+
+    A run that ends without a pull request (rejected at a gate, out of rounds, or cut off)
+    leaves its files uncommitted on its agent/ branch, and create_branch then refuses to
+    start the next run. This commits those files on that same branch and checks out the
+    base branch. Nothing is pushed and nothing is deleted: the work stays on its branch.
+    Uncommitted changes on a branch that is not an agent/ branch are a human's: they are
+    left alone, and create_branch still refuses. A clean clone left on an agent/ branch is
+    switched to the base branch too, so a new run can never adopt an earlier run's branch.
+    Never raises.
+
+    Args:
+        note: why, for the commit message.
+    """
+    try:
+        branch = _current_branch()
+        base = os.getenv("BASE_BRANCH", "main")
+        if is_clean():
+            if branch.startswith(BRANCH_PREFIX) and _git("checkout", base).returncode == 0:
+                return {"status": "clean", "left": branch}
+            return {"status": "clean"}
+        if not branch.startswith(BRANCH_PREFIX):
+            return {"status": "skipped", "branch": branch,
+                    "message": f"Uncommitted changes on '{branch}', which is not an agent/ "
+                               "branch, are left for a human."}
+        _git("add", "-A")
+        committed = _git("commit", "-m", f"Set aside, not pushed: {note}"[:200])
+        if committed.returncode != 0:
+            return {"status": "error", "branch": branch,
+                    "message": (committed.stderr or committed.stdout).strip()}
+        switched = _git("checkout", base)
+        if switched.returncode != 0:
+            return {"status": "error", "branch": branch, "set_aside": True,
+                    "message": switched.stderr.strip()}
+        return {"status": "set_aside", "branch": branch,
+                "commit": _git("rev-parse", "--short", branch).stdout.strip()}
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"status": "error", "message": f"{type(e).__name__}: {e}"}
+
+
+def switch_branch(branch: str) -> dict:
+    """Check out a run's own agent/ branch again, only when nothing is uncommitted. Code
+    calls this when a paused run resumes after another run used the clone; it is never an
+    agent's tool. Never raises."""
+    try:
+        if not branch.startswith(BRANCH_PREFIX):
+            return {"status": "error", "message": f"'{branch}' is not an agent/ branch"}
+        if not is_clean():
+            return {"status": "error", "message": "The clone has uncommitted changes"}
+        switched = _git("checkout", branch)
+        if switched.returncode != 0:
+            return {"status": "error", "message": switched.stderr.strip()}
+        return {"status": "success", "branch": branch}
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"status": "error", "message": f"{type(e).__name__}: {e}"}
+
+
 def docs_changes() -> dict:
     """The document changes for the architecture review: the diff of every file under the
     repo's doc_paths against where this branch left the base branch (origin/<base> when
