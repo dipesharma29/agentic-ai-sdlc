@@ -382,6 +382,26 @@ describe("PR review tests block", () => {
   });
 });
 
+describe("PR review dropped stories", () => {
+  it("lists the stories dropped at the story review beside the change", () => {
+    renderGate({ ...prGate, pr: { ...prGate.pr!, dropped: [{ id: "S2", title: "Unknown pet" }, { id: "S4", title: "" }] } });
+    const block = screen.getByRole("region", { name: "Dropped stories" });
+    expect(within(block).getByText("Dropped at the story review")).toBeTruthy();
+    expect(within(block).getByText("These should not be in this change.")).toBeTruthy();
+    expect(within(block).getByText("S2")).toBeTruthy();
+    expect(within(block).getByText(/Unknown pet/)).toBeTruthy();
+    expect(within(block).getByText(/Untitled/)).toBeTruthy();
+  });
+
+  it("shows nothing when no story was dropped, or on an older backend", () => {
+    renderGate({ ...prGate, pr: { ...prGate.pr!, dropped: [] } });
+    expect(screen.queryByRole("region", { name: "Dropped stories" })).toBeNull();
+    cleanup();
+    renderGate({ ...prGate, pr: { title: "t", body: "b" } });
+    expect(screen.queryByRole("region", { name: "Dropped stories" })).toBeNull();
+  });
+});
+
 describe("everywhere else", () => {
   it("the stepper has the architecture review as a gate", () => {
     expect(mergeStages([]).map((s) => s.key)).toEqual([

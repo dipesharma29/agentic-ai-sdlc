@@ -8,7 +8,8 @@ Two limits are enforced here in code rather than asked for in a prompt:
 - approval is refused in the turn a human sent the pull request back (the next Coding
   round lifts that hold, gates.start_build_round);
 - no pull request can be opened unless the reviewer approved in this run;
-- the PR body ends with a "## Test results" section written from the last test run.
+- the PR body ends with a "## Test results" section written from the last test run, after
+  a "## Not built" section listing any story a human dropped at the story review.
 """
 
 from typing import Any
@@ -68,9 +69,13 @@ def commit_and_open_pr(title: str, body: str, tool_context: ToolContext) -> dict
         title: short PR title.
         body: PR description: the task, root cause, what changed, test result.
     """
-    # The test section is written by code from the last real test run, never by the model.
-    section = gate_logic.format_test_section(tool_context.state.get(gate_logic.LAST_TESTS))
-    return tools.commit_and_open_pr(title, f"{str(body or '').rstrip()}\n\n{section}")
+    # Both sections are written by code, never by the model: the dropped stories from the
+    # human's decisions, the test results from the last real test run.
+    state = tool_context.state
+    sections = [gate_logic.format_dropped_section(state.get(gate_logic.DROPPED_STORIES)),
+                gate_logic.format_test_section(state.get(gate_logic.LAST_TESTS))]
+    return tools.commit_and_open_pr(
+        title, "\n\n".join([str(body or "").rstrip(), *(s for s in sections if s)]))
 
 
 def require_review_approval(tool: BaseTool, args: dict[str, Any],

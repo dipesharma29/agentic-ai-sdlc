@@ -59,7 +59,9 @@ Orchestrator -> [ Code Analysis + story review ] x up to 3
 New state keys, all added to `RUN_KEYS`:
 - `design_verdict`, `design_feedback`, `design_round`, `design_asked`, `approved_design`;
 - `approved_stories` (a list of story dicts), `story_ids_locked`, `story_ids_dropped`,
-  `jargon_refusals`.
+  `jargon_refusals`;
+- `dropped_stories` (`[{id, title, acceptance_criteria}]`, in the order dropped) and
+  `build_scope` (see "Dropped stories are not built" below).
 
 `approved_story` stays: it is the text of every approved story, numbered, which the later
 prompts read.
@@ -106,6 +108,15 @@ Before the gate opens, code checks:
   there is nothing to decide.
 - **Dropped stories stay dropped.** Ids a human dropped in this run (`story_ids_dropped`)
   are left out of a later `submit_stories`, whatever the agent sends.
+- **Dropped stories are not built.** The plan and the analysis are model text written
+  before the human decided, and the builders read both. So when the story loop ends
+  approved, `end_story_loop` (code) writes `build_scope`: the approved ids to build, and
+  each dropped story (id, title, criterion) to leave out. The Architecture, Coding,
+  Testing and Code Review prompts show it above the plan as the record that wins. It also
+  takes out of `analysis` every line that names a dropped story and no approved one
+  (`without_dropped_lines`); a line that also names an approved story stays. Code cannot
+  prove a diff does not build a dropped behaviour, so the PR review shows the dropped
+  stories beside the change, and the PR body lists them (below).
 
 The gate opens with `tool_context.request_confirmation(hint=..., payload=...)`:
 - `hint`: an instruction line, a blank line, then `gate_logic.format_stories(...)`.
@@ -198,7 +209,8 @@ Rules:
 
 - `commit_and_open_pr` appends a `## Test results` section to the PR body. It shows the
   last `run_tests` result of the run (counts and failing tests), written by code and not by
-  the model.
+  the model. If any story was dropped, a `## Not built` section listing them comes first,
+  also written by code.
 - `approve_changes` still re-runs the tests.
 
 ### Audit trail (`audit.py`)
@@ -228,8 +240,9 @@ Rules:
   why). After a send-back, revise using `{design_feedback?}`.
 - **DEVELOPER and TESTER:** implement and test **every** approved story. Each acceptance
   criterion needs a test.
-- **REVIEWER:** check every story's criteria. The PR body has a section per story (S1, S2,
-  and so on) that names its tests.
+- **REVIEWER:** check every story's criteria, and that nothing serves a story listed as
+  not to build. The PR body has a section per story (S1, S2, and so on) that names its tests.
+- **ARCHITECT, DEVELOPER, TESTER and REVIEWER** read `{build_scope?}` above the plan.
 
 ---
 
@@ -258,7 +271,8 @@ show correctly.
                    "docs_diff": "..."},
   "pr": {"title": "...", "body": "...",
          "tests": {"latest": <a tests() entry or null>, "fresh": true,
-                   "new_test_files": ["tests/test_x.py"]}}
+                   "new_test_files": ["tests/test_x.py"]},
+         "dropped": [{"id": "S2", "title": "..."}]}
 }
 ```
 
@@ -275,6 +289,9 @@ show correctly.
   - `fresh`: true when no `edit_file`, `create_file` or `edit_new_test` call came after it.
   - `new_test_files`: files created by `create_file` in this task whose path has a "test"
     part (a folder or file name starting with "test").
+- **`pr.dropped`:** every story a human dropped at the story review in the current task
+  (a last-round send-back counts), each id once, in the order dropped. A whole-set
+  rejection is not a drop.
 
 ### Answering (`POST /api/runs/{id}/answer`)
 
@@ -361,6 +378,9 @@ Follow `DESIGN.md`:
 - a collapsed list of every test case and its outcome, when present.
 
 If no tests ran, it says so plainly.
+
+Above the tests, a "Dropped at the story review" block lists `pr.dropped` (id and title)
+with "These should not be in this change." It is not shown when nothing was dropped.
 
 **Everywhere else:**
 - the Stepper and graph show the new design gate as an amber square;

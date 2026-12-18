@@ -58,6 +58,13 @@ APPROVED_STORIES = "approved_stories"
 STORY_IDS_LOCKED = "story_ids_locked"
 # Stories a human dropped in this run. A later submit_stories leaves them out.
 STORY_IDS_DROPPED = "story_ids_dropped"
+# The same stories as {id, title, acceptance_criteria}, for the build scope and the PR body.
+DROPPED_STORIES = "dropped_stories"
+# What the builders may build, written by code when the story loop ends approved: the
+# approved story ids, and every dropped story they must leave out. The plan and the
+# analysis are model text written before the human decided, so they can still name a
+# dropped story; this block is the record that settles it.
+BUILD_SCOPE = "build_scope"
 # The architecture review: same shape as the story gate, one design per run.
 DESIGN_VERDICT = "design_verdict"
 DESIGN_FEEDBACK = "design_feedback"
@@ -89,6 +96,7 @@ _TURN_ROUND = {"code_analysis": STORY_ROUND, "architecture": DESIGN_ROUND,
 RUN_KEYS = (STORY_VERDICT, REVIEW_VERDICT, "story_feedback", "approved_story",
             "run_blocked", "lessons", PR_FEEDBACK, PR_SENT_BACK, BUILD_ROUND,
             STORY_ROUND, STORY_ASKED, APPROVED_STORIES, STORY_IDS_LOCKED, STORY_IDS_DROPPED,
+            DROPPED_STORIES, BUILD_SCOPE,
             JARGON_REFUSALS, SPLIT_REFUSALS,
             DESIGN_VERDICT, DESIGN_FEEDBACK, DESIGN_ROUND, DESIGN_ASKED, APPROVED_DESIGN,
             LAST_TESTS, RUN_BRANCH, MODEL_CALLS, TEST_RUNS)
@@ -430,6 +438,69 @@ def stories_too_big(stories: list[dict], max_criteria: int = MAX_CRITERIA_PER_ST
     return [f"{s['id']}: {len(s['acceptance_criteria'])} acceptance criteria"
             for s in stories
             if not s.get("locked") and len(s["acceptance_criteria"]) > max_criteria]
+
+
+def add_dropped(dropped: list[dict] | None, ids: list[str], by_id: dict[str, dict]) -> list[dict]:
+    """The run's dropped stories ({id, title, acceptance_criteria}) with those in ids added,
+    each id once, in the order they were dropped. An id with no story keeps only its id."""
+    out = [dict(d) for d in dropped or [] if isinstance(d, dict) and d.get("id")]
+    seen = {d["id"] for d in out}
+    for i in ids:
+        if i in seen:
+            continue
+        s = by_id.get(i) or {}
+        out.append({"id": i, "title": str(s.get("title") or "").strip(),
+                    "acceptance_criteria": list(s.get("acceptance_criteria") or [])})
+        seen.add(i)
+    return out
+
+
+def _dropped_line(d: dict) -> str:
+    line = f"- {d['id']}: {d.get('title') or 'untitled'}"
+    criteria = "; ".join(str(c) for c in d.get("acceptance_criteria") or [] if str(c).strip())
+    return line + (f" (its criterion: {criteria})" if criteria else "")
+
+
+def format_build_scope(approved: list[dict], dropped: list[dict] | None) -> str:
+    """The build scope the builders read: which story ids to build and, if any, which
+    dropped stories to leave out. Written by code from the human's decisions."""
+    ids = ", ".join(s["id"] for s in approved) or "none"
+    text = f"BUILD ONLY: {ids}. Written by the system from the story review."
+    if not dropped:
+        return text + "\nNOT TO BUILD: nothing was dropped."
+    return (text + "\nNOT TO BUILD: the product owner dropped these stories. Leave them out, "
+            "even where the plan or the analysis still mentions them:\n"
+            + "\n".join(_dropped_line(d) for d in dropped))
+
+
+_STORY_ID = re.compile(r"\bS(\d+)\b", re.IGNORECASE)
+
+
+def without_dropped_lines(text: str, dropped_ids, kept_ids) -> tuple[str, int]:
+    """(text without the lines that name a dropped story and no kept one, how many lines
+    were taken out). A line that names no story, or also names a kept story, stays: it may
+    serve an approved story. Used on the analysis once the stories are decided."""
+    gone = {str(i).upper() for i in dropped_ids or []}
+    kept = {str(i).upper() for i in kept_ids or []}
+    if not gone or not text:
+        return text or "", 0
+    out, removed = [], 0
+    for line in str(text).splitlines():
+        named = {f"S{n}" for n in _STORY_ID.findall(line)}
+        if named & gone and not named & kept:
+            removed += 1
+            continue
+        out.append(line)
+    return "\n".join(out), removed
+
+
+def format_dropped_section(dropped: list[dict] | None) -> str:
+    """The PR body's "Not built" section, or "" if no story was dropped."""
+    if not dropped:
+        return ""
+    return ("## Not built\n\nThe product owner dropped these stories at the story review. "
+            "This change must not include them:\n\n"
+            + "\n".join(_dropped_line(d) for d in dropped))
 
 
 def format_stories(feature_summary: str, stories: list[dict]) -> str:

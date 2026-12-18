@@ -32,7 +32,7 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, `gemini-3.5-flash` and `gemini-embedding-001`, location `global`, all answer |
 | GitHub token | Authenticates; has push access, so the team can branch and open pull requests |
-| Test suite | 18 December 2026: 478 tests pass in the Docker image (1 skipped), and under plain Python as CI runs it (106 skipped: they need ADK). The console's 157 frontend tests, `tsc` and the Vite build pass. The breakdown below dates from 11 December |
+| Test suite | 18 December 2026: 500 tests pass in the Docker image (1 skipped), and under plain Python as CI runs it (494 run, 113 skipped: they need ADK). The console's 159 frontend tests, `tsc` and the Vite build pass. The breakdown below dates from 11 December |
 | Guardrails (77) | 1 covers search skipping tool caches such as `.pytest_cache`. 6 cover per-test results: a JUnit report is read into passed, failed and skipped tests; a stale report from an earlier run is deleted first; a missing, oversized or broken report is a note, never an error; the report path cannot leave the repo or sit in `.git/`. 8 cover `write_doc`: only `.md` files matching `doc_paths`, never `.agent.json` or a protected path, only on an `agent/*` branch, and nothing at all when `doc_paths` is not set. Earlier: | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
 | Gate logic (15), feedback store (25), code index (25), audit trail (14), `call_agent` (9) | All standard library, run in CI with nothing installed. The audit tests cover redaction (secret keys at any depth, token-shaped values, private keys, known secret values inside text, size caps), one file per session with ids that cannot escape the folder, a write failure that never raises, and the run report |
 | Audit trail, live | 8 December 2026, session `s-5e506f93`, task "Add a Contact page". `mvp/runs/s-5e506f93.jsonl` recorded the run start with the task, each agent's start and end with its duration, 12 tool calls with arguments, status and duration, and 13 model calls. A search for the GitHub token, `ghp_`, `github_pat_`, the key file name and `BEGIN PRIVATE` found nothing. **It also found a bug:** the redactor treated `prompt_tokens` and `output_tokens` as secrets and masked the counts. Fixed, with a test; the report now tolerates masked counts in older trails. `python run_report.py s-5e506f93` renders the report. The run is paused at the story gate; the Architecture agent has not run live yet |
@@ -211,6 +211,15 @@ Each row below was checked by executing something, not by reading the code.
    - *Stale gates.* A gate unanswered for 24 hours (`GATE_TTL_HOURS`) shows as
      "Gate expired", cannot be answered, and does not hold the clone. A run without a
      recorded branch (any run started before this change) cannot touch the clone at all.
+13. **A dropped story is kept out of the build, 18 December 2026: unit-tested, and run
+   through ADK's real loops with a scripted model; not yet seen live** (a drop is a human
+   decision at the story review). Before, only the prompt kept a dropped story out: the
+   plan and the analysis, which the builders read, could still name it. Now, when the
+   story loop ends approved, code writes `build_scope` (the ids to build, and each dropped
+   story to leave out), shown to Architecture, Coding, Testing and Code Review above the
+   plan; takes out of the analysis every line naming only dropped stories; lists them on
+   the PR review card; and adds a "Not built" section to the PR body. Code cannot prove a
+   diff does not build a dropped behaviour: the human at the PR review is the last check.
 
 ---
 

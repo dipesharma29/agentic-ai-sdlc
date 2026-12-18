@@ -350,6 +350,44 @@ class PrTests(unittest.TestCase):
         self.assertNotIn("cases", runs.tests([{"event": "tool_result", "tool": "run_tests", "result": {}}])[0])
 
 
+class DroppedAtThePrGate(unittest.TestCase):
+    """The PR gate lists the stories a human dropped, so the reviewer can check none was built."""
+
+    def pr_gate(self, t):
+        t.tool("code_review", "commit_and_open_pr", {"title": "T", "body": "B"}, None,
+               {"error": "This tool call requires confirmation"})
+        return runs.with_rounds(runs.gate_from_trail(t.records), t.records)
+
+    def test_drops_across_rounds_once_each_in_order(self):
+        t = Trail()
+        t.ask_stories([S1, S2, S3])
+        t.answer_stories([d("S1", "approve"), d("S2", "send_back", "Say why"), d("S3", "drop")])
+        t.ask_stories([S2_REVISED])
+        t.answer_stories([d("S2", "drop")])
+        self.assertEqual(runs.dropped_stories(t.records),
+                         [{"id": "S3", "title": "Twice"}, {"id": "S2", "title": "Reason"}])
+        self.assertEqual(self.pr_gate(t)["pr"]["dropped"],
+                         [{"id": "S3", "title": "Twice"}, {"id": "S2", "title": "Reason"}])
+
+    def test_nothing_dropped_is_an_empty_list(self):
+        t = sent_back_then_approved()
+        self.assertEqual(runs.dropped_stories(t.records), [])
+        self.assertEqual(self.pr_gate(t)["pr"]["dropped"], [])
+
+    def test_a_new_task_forgets_the_last_tasks_drops(self):
+        t = Trail()
+        t.ask_stories([S1, S2])
+        t.answer_stories([d("S1", "approve"), d("S2", "drop")])
+        t.add("run_start", task="Another task")
+        self.assertEqual(runs.dropped_stories(t.records), [])
+
+    def test_a_rejected_set_is_not_a_drop(self):
+        t = Trail()
+        t.ask_stories([S1, S2])
+        t.answer_stories([], confirmed=False, comment="No")
+        self.assertEqual(runs.dropped_stories(t.records), [])
+
+
 def gate_session(tool, oargs, payload, hint="Review these.\n\nS1: Cancel"):
     return {"events": [{"author": "code_analysis", "content": {"parts": [{"functionCall": {
         "id": "adk-7", "name": "adk_request_confirmation",

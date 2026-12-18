@@ -77,6 +77,7 @@ class GatesThroughTheLoops(unittest.TestCase):
             tool: str = ""
             args: dict = {}
             instructions: list = []
+            final: str = ""
 
             async def generate_content_async(self, llm_request, stream=False):
                 self.instructions.append(str(llm_request.config.system_instruction or ""))
@@ -94,7 +95,7 @@ class GatesThroughTheLoops(unittest.TestCase):
                 if response is None or response.name != self.tool or status == "changes_requested":
                     return types.Part(function_call=types.FunctionCall(name=self.tool,
                                                                        args=self.args))
-                return types.Part(text=f"{self.role}: {status}")
+                return types.Part(text=self.final or f"{self.role}: {status}")
 
         cls.ScriptedLlm = ScriptedLlm
 
@@ -113,10 +114,10 @@ class GatesThroughTheLoops(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def build(self, architect_submits: bool = True):
+    def build(self, architect_submits: bool = True, analysis: str = ""):
         self.models = {
             "analyst": self.ScriptedLlm(role="analyst", tool="submit_stories", args=STORIES,
-                                        instructions=[]),
+                                        instructions=[], final=analysis),
             "architect": self.ScriptedLlm(role="architect", instructions=[],
                                           tool="submit_architecture" if architect_submits else "",
                                           args=DESIGN),
@@ -272,6 +273,36 @@ class GatesThroughTheLoops(unittest.TestCase):
         self.assertEqual(state["run_blocked"], L.DESIGN_NOT_SUBMITTED)
         self.assertEqual(self._calls("architect"), 1, "the loop ends at once")
         self.assertEqual(self._calls("tester"), 0)
+
+    def test_a_dropped_story_is_out_of_what_the_builders_read(self):
+        self.build(analysis="PROPOSED CHANGES:\n"
+                            "app/items.py: page the list (S1)\n"
+                            "app/items.py: message for an empty page (S2)\n"
+                            "STORIES: approved S1")
+        asyncio.run(self._dropped_story_out_of_scope())
+
+    async def _dropped_story_out_of_scope(self):
+        L = self.logic
+        gate = self._pending_gate(await self._start())
+        events = await self._answer(gate, True, {"decisions": [{"id": "S2", "decision": "drop"}],
+                                                 "comment": ""})
+        design_gate = self._pending_gate(events)
+        self.assertIsNotNone(design_gate, "the run goes on to the architecture review")
+        state = await self._state()
+        # The analysis the builders read lost the line about the dropped story only.
+        self.assertIn("page the list (S1)", state["analysis"])
+        self.assertNotIn("empty page", state["analysis"])
+        self.assertIn("BUILD ONLY: S1.", state[L.BUILD_SCOPE])
+        self.assertIn("- S2: Empty page", state[L.BUILD_SCOPE])
+        # The Architecture agent was given the scope, and not the dropped story's line.
+        told = self.models["architect"].instructions[-1]
+        self.assertIn("NOT TO BUILD", told)
+        self.assertIn("- S2: Empty page", told)
+        self.assertNotIn("message for an empty page", told)
+        # So was the Testing agent, once the design was approved.
+        await self._answer(design_gate, True, {"comment": ""})
+        self.assertEqual(self._calls("tester"), 1)
+        self.assertIn("- S2: Empty page", self.models["tester"].instructions[-1])
 
     def test_rejecting_the_whole_set_stops_the_run(self):
         self.build()
