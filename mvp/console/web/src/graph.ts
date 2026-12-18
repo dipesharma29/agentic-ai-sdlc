@@ -430,6 +430,76 @@ export function bestLayout(graph: TeamGraph, w: number | null, h: number | null)
   return pick(scored) ?? layoutGraph(graph, BELOW);
 }
 
+/**
+ * How far the pane must change size before the layout is chosen again. The layouts switch
+ * 80px apart in width; without this, a pane that wobbles across a switch point (a scrollbar
+ * appearing, a window being resized) flips the team between a narrow and a wide layout on
+ * its own, and every box jumps in size.
+ */
+export const LAYOUT_HYSTERESIS = 48;
+
+/** A layout, and the pane size it was chosen for. */
+export interface LayoutChoice {
+  graph: TeamGraph;
+  layout: Layout;
+  w: number;
+  h: number;
+}
+
+/**
+ * bestLayout, but steady: the previous choice is kept while the pane is within
+ * LAYOUT_HYSTERESIS of the size it was chosen for, the team is the same, and the layout
+ * still fits the pane's width if it did then (a layout never starts to scroll sideways).
+ */
+export function stableLayout(graph: TeamGraph, w: number | null, h: number | null, prev: LayoutChoice | null): LayoutChoice {
+  if (
+    prev &&
+    w &&
+    h &&
+    prev.graph === graph &&
+    Math.abs(w - prev.w) <= LAYOUT_HYSTERESIS &&
+    Math.abs(h - prev.h) <= LAYOUT_HYSTERESIS &&
+    (fitsWidth(prev.layout, w) || !fitsWidth(prev.layout, prev.w))
+  ) {
+    return prev;
+  }
+  return { graph, layout: bestLayout(graph, w, h), w: w ?? 0, h: h ?? 0 };
+}
+
+/**
+ * Where the view should move when the run reaches another node, or null to stay put: null
+ * when there is no current node, or when it is already wholly in view. Otherwise the view
+ * centres on it at the zoom the person chose (never resetting a zoom or a "Fit"), kept
+ * inside the layout box like the opening view.
+ */
+export function followViewport(
+  layout: Pick<Layout, "width" | "height">,
+  w: number,
+  h: number,
+  view: { x: number; y: number; zoom: number },
+  node: { x: number; y: number; w: number; h: number } | null | undefined,
+): { x: number; y: number; zoom: number } | null {
+  if (!node || w <= 0 || h <= 0) return null;
+  const { zoom } = view;
+  const margin = 8;
+  const left = view.x + node.x * zoom;
+  const top = view.y + node.y * zoom;
+  const inView =
+    left >= margin && top >= FIT_TOP && left + node.w * zoom <= w - margin && top + node.h * zoom <= h - margin;
+  if (inView) return null;
+  const inner = Math.max(1, h - FIT_TOP);
+  const place = (size: number, pane: number, start: number, at: number) => {
+    if (size * zoom <= pane) return start + (pane - size * zoom) / 2;
+    const want = start + pane / 2 - at * zoom;
+    return Math.min(start + margin, Math.max(start + pane - size * zoom - margin, want));
+  };
+  return {
+    zoom,
+    x: place(layout.width, w, 0, node.x + node.w / 2),
+    y: place(layout.height, inner, FIT_TOP, node.y + node.h / 2),
+  };
+}
+
 /* ---------- State ---------- */
 
 export type NodeState = AgentRunState | "skipped";

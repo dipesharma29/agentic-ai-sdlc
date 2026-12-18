@@ -135,7 +135,7 @@ architect = Agent(
                 "design for human review. Cannot change code.",
     instruction=prompts.ARCHITECT,
     # Human gate 2: submit_architecture pauses the run until a person decides on the design.
-    tools=[*READ_TOOLS, tools.write_doc, gates.submit_architecture],
+    tools=[*READ_TOOLS, tools.write_doc, gates.InlineSchemaTool(gates.submit_architecture)],
     output_key="architecture",
     before_agent_callback=gates.start_design_round,
     before_tool_callback=gates.require_own_branch,

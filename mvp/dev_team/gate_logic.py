@@ -296,6 +296,80 @@ def blocked_reason(state: dict, needs_story: bool, needs_design: bool = False) -
     return None
 
 
+# ---------- the architecture diagram ----------
+
+# What the Architecture agent sends with its design: the application's parts and the links
+# between them, each part marked new, changed or existing. The console draws it at the
+# architecture review. It is a picture for the reviewer, not a guardrail: anything that
+# cannot be drawn is dropped with a warning, and never stops a run.
+DIAGRAM_STATUSES = ("new", "changed", "existing")
+MAX_DIAGRAM_PARTS = 20
+MAX_DIAGRAM_LINKS = 40
+_DIAGRAM_ID = re.compile(r"[^a-z0-9_-]+")
+
+
+def _clip(value, limit: int) -> str:
+    return " ".join(_items(value))[:limit].strip()
+
+
+def normalize_diagram(diagram) -> tuple[dict | None, list[str]]:
+    """(the diagram as {"parts": [...], "links": [...]}, warnings), or (None, warnings) when
+    there is nothing to draw.
+
+    A part is {id, name, kind, status}; a link is {source, target, label}. Accepts pydantic
+    models or dicts. A part without a name, a repeated id, a link to an unknown part or to
+    itself, and anything past the size limits is dropped, with a warning; an unknown status
+    is "existing".
+    """
+    data = diagram.model_dump() if hasattr(diagram, "model_dump") else diagram
+    if not isinstance(data, dict):
+        return None, ([] if data is None else ["The diagram was not an object, so it was left out."])
+    warnings, parts, ids = [], [], set()
+    for item in data.get("parts") or []:
+        raw = item.model_dump() if hasattr(item, "model_dump") else item
+        if not isinstance(raw, dict):
+            continue
+        name = _clip(raw.get("name"), 60)
+        if not name:
+            warnings.append("A part without a name was left out.")
+            continue
+        pid = _DIAGRAM_ID.sub("_", _clip(raw.get("id"), 40).lower()).strip("_") or \
+            _DIAGRAM_ID.sub("_", name.lower()).strip("_")[:40]
+        if pid in ids:
+            warnings.append(f"Part id {pid!r} was used twice; the second was left out.")
+            continue
+        if len(parts) >= MAX_DIAGRAM_PARTS:
+            warnings.append(f"Only the first {MAX_DIAGRAM_PARTS} parts are drawn.")
+            break
+        status = _clip(raw.get("status"), 20).lower() or "existing"
+        if status not in DIAGRAM_STATUSES:
+            warnings.append(f"Part {pid!r} had an unknown status {status!r}; shown as existing.")
+            status = "existing"
+        ids.add(pid)
+        parts.append({"id": pid, "name": name, "kind": _clip(raw.get("kind"), 20).lower(),
+                      "status": status})
+    links, seen = [], set()
+    for item in data.get("links") or []:
+        raw = item.model_dump() if hasattr(item, "model_dump") else item
+        if not isinstance(raw, dict):
+            continue
+        source = _DIAGRAM_ID.sub("_", _clip(raw.get("source"), 40).lower()).strip("_")
+        target = _DIAGRAM_ID.sub("_", _clip(raw.get("target"), 40).lower()).strip("_")
+        if source not in ids or target not in ids or source == target:
+            warnings.append(f"A link from {source or '?'} to {target or '?'} does not join two "
+                            "different parts; it was left out.")
+            continue
+        label = _clip(raw.get("label"), 40)
+        if (source, target, label) in seen:
+            continue
+        if len(links) >= MAX_DIAGRAM_LINKS:
+            warnings.append(f"Only the first {MAX_DIAGRAM_LINKS} links are drawn.")
+            break
+        seen.add((source, target, label))
+        links.append({"source": source, "target": target, "label": label})
+    return ({"parts": parts, "links": links} if parts else None), warnings
+
+
 # ---------- the architecture review ----------
 
 def design_outcome(confirmed: bool, payload, design_round,

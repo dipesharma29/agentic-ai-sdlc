@@ -2032,6 +2032,11 @@ input {
   max-width: none;
   padding: var(--space-4);
 }
+/* The dashboard always keeps the page scrollbar's space, so a scrollbar appearing (a gate
+   card, a longer stream) never narrows the team graph and changes its layout. */
+:root:has(.content-dash) {
+  scrollbar-gutter: stable;
+}
 
 .dash {
   display: grid;
@@ -3132,4 +3137,118 @@ input {
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+/* ---------- Architecture diagram (REVIEW_GATES_SPEC "Architecture diagram") ---------- */
+
+.ad {
+  display: grid;
+  gap: var(--space-2);
+}
+.ad-canvas {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+.ad-part {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--bg-page);
+  box-sizing: border-box;
+}
+/* new: accent, changed: amber, unchanged: neutral; the badge says it in words too */
+.ad-part.ad-new {
+  border: 2px solid var(--accent);
+  background: var(--accent-bg);
+}
+.ad-part.ad-changed {
+  border: 2px solid var(--warning-solid);
+  background: var(--warning-bg);
+}
+.ad-name {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  font-weight: 500;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ad-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ad-kind {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+}
+.ad-meta .badge {
+  font-size: var(--text-xs);
+  padding: 0 6px;
+}
+.ad .react-flow__edge-path {
+  stroke: var(--text-2);
+  stroke-width: 1.5;
+}
+.ad .react-flow__edge-text {
+  font-size: var(--text-xs);
+  fill: var(--text-2);
+}
+.ad .react-flow__edge-textbg {
+  fill: var(--bg-canvas);
+}
+.ad-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.ad-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ad-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background: var(--bg-page);
+}
+.ad-swatch.ad-new {
+  border: 2px solid var(--accent);
+  background: var(--accent-bg);
+}
+.ad-swatch.ad-changed {
+  border: 2px solid var(--warning-solid);
+  background: var(--warning-bg);
+}
+.ad-text summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+.ad-text ul {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-sm);
+}
+.drawer-design {
+  display: grid;
+  gap: var(--space-2);
 }

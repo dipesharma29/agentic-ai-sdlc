@@ -17,10 +17,12 @@ import {
   HANDLE_X,
   L,
   agentState,
-  bestLayout,
   currentNode,
   fitViewport,
+  followViewport,
   readableViewport,
+  stableLayout,
+  type LayoutChoice,
   frameLabel,
   gateState,
   graphStateOf,
@@ -450,10 +452,12 @@ function usePaneSize(target: React.RefObject<HTMLDivElement>): Size | null {
 }
 
 /**
- * Zoom buttons, the opening view, and "Fit". The opening view (on load, on resize, and when
- * the run moves to another node) fits the team but never goes below READABLE_ZOOM, so text
- * stays at least 12px; past that the pane scrolls, centred on the current node. "Fit" shows
- * every agent and gate at once, at whatever zoom that takes.
+ * Zoom buttons, the opening view, and "Fit". The opening view (on load, and when the pane or
+ * the layout changes size) fits the team but never goes below READABLE_ZOOM, so text stays
+ * at least 12px; past that the pane scrolls, centred on the current node. When the run moves
+ * to another node, the view only pans, at the zoom the person chose, and only if that node
+ * is out of view: a poll never resets a zoom or a "Fit", and never jumps sideways. "Fit"
+ * shows every agent and gate at once, at whatever zoom that takes.
  */
 function Zoom({ layout, size, focus }: { layout: Layout; size: Size | null; focus: string | null }) {
   const rf = useReactFlow();
@@ -467,11 +471,22 @@ function Zoom({ layout, size, focus }: { layout: Layout; size: Size | null; focu
     const node = [...layout.agents, ...layout.gates].find((n) => n.id === focus) ?? null;
     void rf.setViewport(readableViewport(layout, size.w, size.h, node), { duration: 0 });
   };
+  const follow = () => {
+    if (!size) return;
+    const node = [...layout.agents, ...layout.gates].find((n) => n.id === focus) ?? null;
+    const next = followViewport(layout, size.w, size.h, rf.getViewport(), node);
+    if (next) void rf.setViewport(next, { duration: dur });
+  };
   const openRef = useRef(open);
   openRef.current = open;
+  const followRef = useRef(follow);
+  followRef.current = follow;
   useEffect(() => {
     openRef.current();
-  }, [layout.width, layout.height, size?.w, size?.h, focus]);
+  }, [layout.width, layout.height, size?.w, size?.h]);
+  useEffect(() => {
+    followRef.current();
+  }, [focus]);
   return (
     <div className="tg-zoom" role="group" aria-label="Graph view">
       <button type="button" className="btn btn-ghost btn-sm" onClick={() => void rf.zoomIn({ duration: dur })} aria-label="Zoom in">
@@ -506,7 +521,13 @@ export function TeamGraph(props: TeamGraphProps) {
 function TeamGraphInner({ graph, run, onOpen, provisional = false }: TeamGraphProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const size = usePaneSize(wrap);
-  const layout = useMemo(() => bestLayout(graph, size?.w ?? null, size?.h ?? null), [graph, size?.w, size?.h]);
+  // The layout is chosen again only when the pane really changes size (stableLayout), so it
+  // never flips between a narrow and a wide layout on its own.
+  const chosen = useRef<LayoutChoice | null>(null);
+  const layout = useMemo(() => {
+    chosen.current = stableLayout(graph, size?.w ?? null, size?.h ?? null, chosen.current);
+    return chosen.current.layout;
+  }, [graph, size?.w, size?.h]);
   const gs = useMemo(() => graphStateOf(run), [run]);
   const flow = useMemo(() => buildFlow(layout, run, gs, onOpen), [layout, run, gs, onOpen]);
   const summary = layout.path

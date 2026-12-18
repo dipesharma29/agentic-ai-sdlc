@@ -288,7 +288,8 @@ class Architecture(unittest.TestCase):
         t.ask_design()
         gate = runs.with_rounds(runs.gate_from_trail(t.records), t.records)
         self.assertEqual(gate["architecture"], {"design_impact": True, "summary": "An ADR",
-                                                "files": ["docs/adr/0004.md"], "docs_diff": "+# 4."})
+                                                "files": ["docs/adr/0004.md"], "docs_diff": "+# 4.",
+                                                "diagram": None})
         self.assertEqual((gate["round"], gate["max_rounds"], gate["can_send_back"]), (1, 2, True))
         self.assertEqual(runs.status(t.records, gate), "waiting_design")
         stages = {s["key"]: s for s in runs.stages(t.records, "waiting_design")}
@@ -388,6 +389,69 @@ class DroppedAtThePrGate(unittest.TestCase):
         self.assertEqual(runs.dropped_stories(t.records), [])
 
 
+DIAGRAM = {"parts": [{"id": "pets_router", "name": "Pets router", "kind": "module", "status": "existing"},
+                     {"id": "cancel", "name": "Cancel route", "kind": "module", "status": "new"},
+                     {"id": "store", "name": "Clinic store", "kind": "store", "status": "changed"}],
+           "links": [{"source": "pets_router", "target": "store", "label": "reads pets"},
+                     {"source": "cancel", "target": "store", "label": "frees the slot"}]}
+
+
+class ArchitectureDiagram(unittest.TestCase):
+    """The architecture review and the Architecture drawer carry the app's diagram."""
+
+    def test_the_open_design_gate_carries_the_diagram(self):
+        t = Trail()
+        t.add("agent_start", agent="architecture")
+        t.tool("architecture", "submit_architecture", {"design_impact": True, "summary": "ADR 4",
+                                                       "diagram": DIAGRAM}, "pending",
+               {"files": ["docs/adr/0004.md"], "docs_diff": "+# 4.", "diagram": DIAGRAM})
+        gate = runs.gate_from_trail(t.records)
+        self.assertEqual(gate["architecture"]["diagram"], DIAGRAM)
+        session = gate_session("submit_architecture", {"design_impact": True, "summary": "ADR 4",
+                                                       "diagram": DIAGRAM},
+                               {"design_impact": True, "summary": "ADR 4", "files": [], "docs_diff": ""})
+        self.assertEqual(runs.gate_from_session(session)["architecture"]["diagram"], DIAGRAM,
+                         "an older payload without the diagram falls back to the call's arguments")
+
+    def test_a_broken_diagram_is_cleaned_by_the_teams_own_rule(self):
+        broken = {"parts": [{"id": "a", "name": "A"}, {"id": "a", "name": "Again"}, {"name": ""}],
+                  "links": [{"source": "a", "target": "nowhere"}]}
+        drawn = runs._diagram(broken)
+        self.assertEqual([p["id"] for p in drawn["parts"]], ["a"])
+        self.assertEqual(drawn["links"], [])
+        self.assertIsNone(runs._diagram(None, "text", {"parts": []}))
+
+    def test_the_drawer_gets_the_latest_design_and_its_verdict(self):
+        t = Trail()
+        self.assertIsNone(runs.design(t.records))
+        t.add("agent_start", agent="architecture")
+        t.tool("architecture", "submit_architecture", {"design_impact": True, "summary": "First"},
+               "pending", {"files": [], "docs_diff": ""})
+        first = runs.design(t.records)
+        self.assertEqual((first["round"], first["summary"], first["diagram"], first["verdict"]),
+                         (1, "First", None, "pending"))
+        t.answer_design(False, "Draw the store")
+        self.assertEqual(runs.design(t.records)["verdict"], "sent_back")
+        t.tool("architecture", "submit_architecture", {"design_impact": True, "summary": "Second",
+                                                       "diagram": DIAGRAM}, "pending",
+               {"files": [], "docs_diff": "", "diagram": DIAGRAM})
+        second = runs.design(t.records)
+        self.assertEqual((second["round"], second["summary"], second["verdict"]), (2, "Second", "pending"))
+        self.assertEqual(second["diagram"], DIAGRAM)
+        t.answer_design(True)
+        self.assertEqual(runs.design(t.records)["verdict"], "approved")
+        # A new task starts without a design.
+        t.add("run_start", task="Something else")
+        self.assertIsNone(runs.design(t.records))
+
+    def test_the_run_detail_has_the_design(self):
+        t = Trail()
+        t.tool("architecture", "submit_architecture", {"design_impact": False, "summary": "None",
+                                                       "diagram": DIAGRAM}, "pending",
+               {"files": [], "docs_diff": "", "diagram": DIAGRAM})
+        self.assertEqual(runs.detail("s-x", t.records, PRICES)["design"]["diagram"], DIAGRAM)
+
+
 def gate_session(tool, oargs, payload, hint="Review these.\n\nS1: Cancel"):
     return {"events": [{"author": "code_analysis", "content": {"parts": [{"functionCall": {
         "id": "adk-7", "name": "adk_request_confirmation",
@@ -471,7 +535,7 @@ class Answers(unittest.TestCase):
         payload = {"design_impact": True, "summary": "ADR 4", "files": ["docs/adr/0004.md"], "docs_diff": "+x"}
         gate = runs.gate_from_session(gate_session("submit_architecture", {"design_impact": True,
                                                                            "summary": "ADR 4"}, payload))
-        self.assertEqual((gate["kind"], gate["architecture"]), ("architecture", payload))
+        self.assertEqual((gate["kind"], gate["architecture"]), ("architecture", {**payload, "diagram": None}))
         gate = {**gate, "round": 1, "max_rounds": 2, "can_send_back": True}
 
         def response(*args):

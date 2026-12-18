@@ -390,6 +390,57 @@ class TestCasesInThePr(unittest.TestCase):
         self.assertIn("`test_'odd'`", section)
 
 
+class ArchitectureDiagram(unittest.TestCase):
+    """normalize_diagram: what the console can draw, never a reason to stop a run."""
+
+    def test_a_good_diagram_is_kept_as_sent(self):
+        diagram = {"parts": [{"id": "api", "name": "API", "kind": "Service", "status": "new"},
+                             {"id": "db", "name": "Database", "kind": "database"}],
+                   "links": [{"source": "api", "target": "db", "label": "stores visits"}]}
+        drawn, warnings = logic.normalize_diagram(diagram)
+        self.assertEqual(drawn, {"parts": [{"id": "api", "name": "API", "kind": "service", "status": "new"},
+                                           {"id": "db", "name": "Database", "kind": "database",
+                                            "status": "existing"}],
+                                 "links": [{"source": "api", "target": "db", "label": "stores visits"}]})
+        self.assertEqual(warnings, [])
+
+    def test_what_cannot_be_drawn_is_dropped_with_a_warning(self):
+        diagram = {"parts": [{"id": "a", "name": "A"}, {"id": "a", "name": "A again"},
+                             {"id": "b", "name": ""}, {"id": "c", "name": "C", "status": "deleted"}, "x"],
+                   "links": [{"source": "a", "target": "c"}, {"source": "a", "target": "a"},
+                             {"source": "a", "target": "gone"}, {"source": "a", "target": "c"}]}
+        drawn, warnings = logic.normalize_diagram(diagram)
+        self.assertEqual([p["id"] for p in drawn["parts"]], ["a", "c"])
+        self.assertEqual(drawn["parts"][1]["status"], "existing")
+        self.assertEqual(drawn["links"], [{"source": "a", "target": "c", "label": ""}],
+                         "a repeated link is drawn once, a self-link and an unknown target not at all")
+        self.assertEqual(len(warnings), 5)
+
+    def test_ids_are_made_safe_and_a_missing_id_comes_from_the_name(self):
+        drawn, _ = logic.normalize_diagram({"parts": [{"id": "Pets Router!", "name": "Pets router"},
+                                                      {"id": "", "name": "Clinic Store"}],
+                                            "links": [{"source": "pets router", "target": "clinic_store"}]})
+        self.assertEqual([p["id"] for p in drawn["parts"]], ["pets_router", "clinic_store"])
+        self.assertEqual(len(drawn["links"]), 1)
+
+    def test_sizes_are_capped(self):
+        parts = [{"id": f"p{n}", "name": f"P{n}"} for n in range(logic.MAX_DIAGRAM_PARTS + 5)]
+        links = [{"source": "p0", "target": f"p{n}", "label": str(n)} for n in range(1, 20)] * 3
+        drawn, warnings = logic.normalize_diagram({"parts": parts, "links": links})
+        self.assertEqual(len(drawn["parts"]), logic.MAX_DIAGRAM_PARTS)
+        self.assertLessEqual(len(drawn["links"]), logic.MAX_DIAGRAM_LINKS)
+        self.assertTrue(any("first 20 parts" in w for w in warnings))
+        long, _ = logic.normalize_diagram({"parts": [{"id": "x", "name": "N" * 200, "kind": "k" * 50}]})
+        self.assertEqual((len(long["parts"][0]["name"]), len(long["parts"][0]["kind"])), (60, 20))
+
+    def test_nothing_to_draw_is_none(self):
+        for value in (None, {}, {"parts": []}, {"parts": [{"name": ""}]}):
+            with self.subTest(value=value):
+                self.assertIsNone(logic.normalize_diagram(value)[0])
+        self.assertEqual(logic.normalize_diagram("a picture")[1],
+                         ["The diagram was not an object, so it was left out."])
+
+
 class RunBranch(unittest.TestCase):
     """branch_action: a run touches the shared clone only on its own branch."""
 

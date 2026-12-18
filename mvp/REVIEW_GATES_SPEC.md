@@ -278,7 +278,7 @@ show correctly.
     "user_story": "...", "acceptance_criteria": [...], "out_of_scope": "..."
   },
   "architecture": {"design_impact": true, "summary": "...", "files": ["docs/adr/0004-....md"],
-                   "docs_diff": "..."},
+                   "docs_diff": "...", "diagram": {"parts": [...], "links": [...]} or null},
   "pr": {"title": "...", "body": "...",
          "tests": {"latest": <a tests() entry or null>, "fresh": true,
                    "new_test_files": ["tests/test_x.py"]},
@@ -373,11 +373,31 @@ Follow `DESIGN.md`:
 **Architecture review panel:**
 - A design impact badge: "Design changes" or "No design impact".
 - The summary.
+- "Architecture after this change": the architecture diagram (below), or "No architecture
+  diagram was sent with this design."
 - The files changed.
 - The docs diff, using `DiffView`.
 - A comment box.
 - Buttons: "Approve design", "Send back to Architecture" (needs a comment; hidden in the
   last round), and "Reject".
+
+**Architecture diagram.** `submit_architecture` takes an optional `diagram`: the
+application's parts (`id`, `name`, one-word `kind`, `status` new, changed or existing) and
+the `links` between them (`source`, `target`, `label`). The prompt asks for it every time.
+`gate_logic.normalize_diagram` checks it in code: a part without a name, a repeated id, a
+link to an unknown part or to itself, and anything past 20 parts or 40 links is dropped
+with a warning (`diagram_warnings`); an unknown status is "existing". It is a picture for
+the reviewer, never a reason to stop a run, and it needs no language-specific knowledge.
+The checked diagram is in the gate's payload and pending result, so the console reads it
+from ADK or from the trail. The console draws it with React Flow (no new dependency), in
+layers that follow the links, top to bottom: new parts in the accent colour, changed in
+amber, each with its word as a badge, a legend, and a "Diagram as text" list. It is
+shown between 75% and 100% so every name stays readable: its box is as tall as the diagram
+(up to 560px), and a diagram too big for that is dragged, never shrunk further. The view is
+computed from the box's size (`diagramViewport`), since React Flow's fitView counts only
+measured nodes and these are sized up front; their handles are given up front too. The run
+detail's `design` is the latest design of the task (`{round, design_impact, summary, files,
+docs_diff, diagram, verdict}`), for the Architecture drawer.
 
 **PR review panel:** a "Tests" block above the diff, showing:
 - passed, failed and skipped counts, with failures in the danger colour;

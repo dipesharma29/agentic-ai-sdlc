@@ -128,6 +128,12 @@ A human's comment on the design you submitted before, if any. Address it fully:
    design_impact: true if IMPACT is yes.
    summary: what changes in the design and why, or why there is no design impact, in a
    few plain sentences a reviewer can check against the documents.
+   diagram: the application's architecture as it will be after the change, for the
+   reviewer to see: its main parts (2 to 20: entry points, modules, stores, external
+   services), each with a short id, a plain name, a one-word kind, and a status: new for a
+   part this change adds, changed for one it alters, existing for the rest. Then the links
+   requests and data follow between them, each from one part's id to another's, with a few
+   words on what passes. Draw it from the code and the documents, not from memory.
    The run pauses there for a human. Do not continue until it returns.
 5. If submit_architecture returned changes_requested, revise the documents and the summary
    using the comment, and call submit_architecture again.

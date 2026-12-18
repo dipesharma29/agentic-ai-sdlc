@@ -32,7 +32,7 @@ Each row below was checked by executing something, not by reading the code.
 | Service-account key | Authenticates; Google issues an access token |
 | Vertex AI | `gemini-3.5-flash-lite`, `gemini-3.5-flash` and `gemini-embedding-001`, location `global`, all answer |
 | GitHub token | Authenticates; has push access, so the team can branch and open pull requests |
-| Test suite | 18 December 2026: 541 tests pass in the Docker image (1 skipped), and under plain Python as CI runs it (535 run, 119 skipped: they need ADK). The console's 162 frontend tests, `tsc` and the Vite build pass. The breakdown below dates from 11 December |
+| Test suite | 18 December 2026: 552 tests pass in the Docker image (1 skipped), and under plain Python as CI runs it (546 run, 121 skipped: they need ADK). The console's 179 frontend tests, `tsc` and the Vite build pass. The breakdown below dates from 11 December |
 | Guardrails (77) | 1 covers search skipping tool caches such as `.pytest_cache`. 6 cover per-test results: a JUnit report is read into passed, failed and skipped tests; a stale report from an earlier run is deleted first; a missing, oversized or broken report is a note, never an error; the report path cannot leave the repo or sit in `.git/`. 8 cover `write_doc`: only `.md` files matching `doc_paths`, never `.agent.json` or a protected path, only on an `agent/*` branch, and nothing at all when `doc_paths` is not set. Earlier: | 8 cover `creatable_paths`; 8 cover editing a test the agent created in this run (`edit_new_test`, uncommitted only); 3 cover `show_changes` showing new files. 9 cover the 7 December hardening: tests run without `GITHUB_TOKEN` or the key path (even if `.agent.json` asks for them); the token never appears in a git command line; search goes past the 500-file listing cap; `read_file` pages; diffs keep their start; branches start from a freshly fetched `origin/<base>` |
 | Gate logic (15), feedback store (25), code index (25), audit trail (14), `call_agent` (9) | All standard library, run in CI with nothing installed. The audit tests cover redaction (secret keys at any depth, token-shaped values, private keys, known secret values inside text, size caps), one file per session with ids that cannot escape the folder, a write failure that never raises, and the run report |
 | Audit trail, live | 8 December 2026, session `s-5e506f93`, task "Add a Contact page". `mvp/runs/s-5e506f93.jsonl` recorded the run start with the task, each agent's start and end with its duration, 12 tool calls with arguments, status and duration, and 13 model calls. A search for the GitHub token, `ghp_`, `github_pat_`, the key file name and `BEGIN PRIVATE` found nothing. **It also found a bug:** the redactor treated `prompt_tokens` and `output_tokens` as secrets and masked the counts. Fixed, with a test; the report now tolerates masked counts in older trails. `python run_report.py s-5e506f93` renders the report. The run is paused at the story gate; the Architecture agent has not run live yet |
@@ -236,6 +236,19 @@ Each row below was checked by executing something, not by reading the code.
      commit, never force-pushes, and returns an already-open pull request instead of
      opening another. Tested with real git and a faked GitHub, not against GitHub.
    - *PR body:* lists every test case, folded.
+15. **Dashboard graph and the architecture diagram, 18 December 2026: unit- and
+   component-tested; not yet seen with a real model.**
+   - *The team graph resized on its own:* its layout is chosen from the pane's width (four
+     layouts, about 80px apart), so a pane wobbling across a switch point flipped it
+     between narrow and wide boxes; and every move of the run re-centred it and reset any
+     zoom or "Fit". Measured in the browser: the view jumped 77px sideways between agents.
+     Now the layout holds until the pane changes by more than 48px, the dashboard reserves
+     the scrollbar's space, and the view only pans to an off-screen node, at the person's
+     zoom.
+   - *Architecture diagram:* the Architecture agent sends the app's parts and links with
+     its design (checked in code, optional, never stops a run); the console draws them at
+     the architecture review and in the Architecture drawer, new parts in accent, changed
+     in amber. Whether flash-lite sends a good diagram is not yet seen.
 
 ---
 

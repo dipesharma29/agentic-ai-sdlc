@@ -14,6 +14,7 @@ import {
 import { parseDiff } from "../diff";
 import { useLeaveWarning } from "../hooks";
 import { DiffView } from "./DiffView";
+import { ArchitectureDiagram } from "./ArchitectureDiagram";
 import { FailureMessage } from "./Panels";
 import { StoryReview } from "./StoryReview";
 import { Chevron } from "./ui";
@@ -529,6 +530,12 @@ function ArchitectureBlock({ gate }: { gate: Gate }) {
         <h3>Summary</h3>
         <p className="story-text">{a.summary || "-"}</p>
       </div>
+      {a.diagram !== undefined ? (
+        <div className="part">
+          <h3>Architecture after this change</h3>
+          <ArchitectureDiagram diagram={a.diagram} />
+        </div>
+      ) : null}
       <div className="part">
         <h3>Files changed</h3>
         {a.files.length > 0 ? (
