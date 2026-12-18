@@ -494,6 +494,155 @@ class TestsInThePr(GateToolsTest):
         self.assertEqual(set(schema["properties"]), {"title", "body"})
 
 
+class RunSafety(GateToolsTest):
+    """The checks that keep runs apart and bounded: the run's own branch on every tool, the
+    leftovers set aside at the start, and model calls and test runs per turn."""
+
+    def tool_ctx(self, state, agent="coding"):
+        ctx = FakeToolContext(state)
+        ctx.agent_name = agent
+        return ctx
+
+    def guard(self, state, current, clean, switch_ok=True):
+        g = self.gates
+        switched = {"status": "success"} if switch_ok else {"status": "error", "message": "nope"}
+        with mock.patch.object(g.tools, "_current_branch", return_value=current), \
+                mock.patch.object(g.tools, "is_clean", return_value=clean), \
+                mock.patch.object(g.tools, "switch_branch", return_value=switched) as switch:
+            result = g.require_own_branch(SimpleNamespace(name="edit_file"), {}, self.tool_ctx(state))
+        return result, switch
+
+    def test_tools_run_on_the_runs_own_branch(self):
+        result, switch = self.guard({self.logic.RUN_BRANCH: "agent/a"}, "agent/a", clean=False)
+        self.assertIsNone(result)
+        switch.assert_not_called()
+
+    def test_a_paused_run_gets_its_branch_back_when_nothing_is_lost(self):
+        result, switch = self.guard({self.logic.RUN_BRANCH: "agent/a"}, "agent/b", clean=True)
+        self.assertIsNone(result)
+        switch.assert_called_once_with("agent/a")
+
+    def test_a_failed_switch_refuses_the_tool(self):
+        result, _ = self.guard({self.logic.RUN_BRANCH: "agent/a"}, "main", clean=True, switch_ok=False)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("agent/a", result["message"])
+
+    def test_another_runs_uncommitted_work_refuses_the_tool(self):
+        result, switch = self.guard({self.logic.RUN_BRANCH: "agent/a"}, "agent/b", clean=False)
+        self.assertIn("Another run is using the clone", result["message"])
+        switch.assert_not_called()
+
+    def test_an_old_run_without_a_branch_cannot_push(self):
+        result, _ = self.guard({}, "agent/b", clean=True)
+        self.assertIn("no recorded working branch", result["message"])
+
+    def test_the_orchestrator_records_the_branch_it_created(self):
+        g, ctx = self.gates, SimpleNamespace(state=FakeState(), invocation_id="e-12345678")
+        with mock.patch.object(g.tools, "_current_branch", return_value="agent/fix-x"):
+            g.ensure_branch(ctx)
+        self.assertEqual(ctx.state[self.logic.RUN_BRANCH], "agent/fix-x")
+        ctx = SimpleNamespace(state=FakeState(), invocation_id="e-12345678")
+        with mock.patch.object(g.tools, "_current_branch", return_value="main"), \
+                mock.patch.object(g.tools, "create_branch",
+                                  return_value={"status": "success", "branch": "agent/task-12345678"}):
+            g.ensure_branch(ctx)
+        self.assertEqual(ctx.state[self.logic.RUN_BRANCH], "agent/task-12345678")
+
+    def test_no_branch_is_recorded_when_none_could_be_created(self):
+        g, ctx = self.gates, SimpleNamespace(state=FakeState(), invocation_id="e-12345678")
+        with mock.patch.object(g.tools, "_current_branch", return_value="main"), \
+                mock.patch.object(g.tools, "create_branch",
+                                  return_value={"status": "error", "message": "dirty"}):
+            g.ensure_branch(ctx)
+        self.assertNotIn(self.logic.RUN_BRANCH, ctx.state)
+        self.assertIn("dirty", ctx.state["run_blocked"])
+
+    def test_a_new_run_sets_aside_leftovers_before_anything_else(self):
+        g = self.gates
+        ctx = SimpleNamespace(state=FakeState({self.logic.RUN_BRANCH: "agent/old"}),
+                              invocation_id="e-9", user_content=None)
+        store = mock.Mock()
+        store.recent.return_value = []
+        with mock.patch.object(g.tools, "park_leftovers", return_value={"status": "set_aside"}) as park, \
+                mock.patch.object(g, "_feedback_store", return_value=store):
+            g.start_run(ctx)
+        park.assert_called_once()
+        self.assertIn("e-9", park.call_args.args[0])
+        self.assertIsNone(ctx.state[self.logic.RUN_BRANCH])
+
+    def test_test_runs_stop_at_the_limit_in_each_turn(self):
+        g, limit = self.gates, self.logic.MAX_TEST_RUNS_PER_TURN
+        ctx = self.tool_ctx({self.logic.BUILD_ROUND: 1})
+        run_tests = SimpleNamespace(name="run_tests")
+        for _ in range(limit):
+            self.assertIsNone(g.limit_test_runs(run_tests, {}, ctx))
+        refused = g.limit_test_runs(run_tests, {}, ctx)
+        self.assertEqual(refused["status"], "error")
+        self.assertIn("Do not run the tests again", refused["message"])
+        ctx.state[self.logic.BUILD_ROUND] = 2
+        self.assertIsNone(g.limit_test_runs(run_tests, {}, ctx), "a new round starts over")
+
+    def test_other_tools_are_not_counted(self):
+        ctx = self.tool_ctx({})
+        for _ in range(self.logic.MAX_TEST_RUNS_PER_TURN + 1):
+            self.assertIsNone(self.gates.limit_test_runs(SimpleNamespace(name="read_file"), {}, ctx))
+        self.assertNotIn(self.logic.TEST_RUNS, ctx.state)
+
+    def test_model_calls_stop_at_the_limit_with_a_reply_instead(self):
+        g, limit = self.gates, self.logic.MAX_MODEL_CALLS_PER_TURN
+        ctx = SimpleNamespace(state=FakeState({self.logic.BUILD_ROUND: 1}), agent_name="coding")
+        for _ in range(limit):
+            self.assertIsNone(g.limit_model_calls(ctx, None))
+        with self.assertLogs(g.log, "WARNING"):
+            reply = g.limit_model_calls(ctx, None)
+        self.assertIn(f"limit of {limit} model calls", reply.content.parts[0].text)
+        self.assertEqual(ctx.state[self.logic.MODEL_CALLS], {"coding:1": limit})
+
+
+class TeamWiring(unittest.TestCase):
+    """agent.py: every agent after the Orchestrator has the run-safety checks."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_ADK:
+            raise unittest.SkipTest("google-adk is not installed (runs in the Docker image)")
+        if str(MVP) not in sys.path:
+            sys.path.insert(0, str(MVP))
+        cls.agent = importlib.import_module("dev_team.agent")
+        cls.gates = importlib.import_module("dev_team.gates")
+        cls.review_tools = importlib.import_module("dev_team.review_tools")
+
+    @staticmethod
+    def as_list(callbacks):
+        return callbacks if isinstance(callbacks, list) else [callbacks]
+
+    def test_every_agent_after_the_orchestrator_checks_its_branch(self):
+        a = self.agent
+        for agent in (a.analyst, a.architect, a.developer, a.tester, a.reviewer):
+            with self.subTest(agent=agent.name):
+                self.assertIn(self.gates.require_own_branch, self.as_list(agent.before_tool_callback))
+
+    def test_every_agent_that_runs_tests_is_limited(self):
+        a = self.agent
+        for agent in (a.analyst, a.developer, a.tester, a.reviewer):
+            with self.subTest(agent=agent.name):
+                self.assertIn(self.gates.limit_test_runs, self.as_list(agent.before_tool_callback))
+
+    def test_every_agent_has_the_model_call_limit(self):
+        a = self.agent
+        for agent in (a.orchestrator, a.analyst, a.architect, a.developer, a.tester, a.reviewer):
+            with self.subTest(agent=agent.name):
+                self.assertIs(agent.before_model_callback, self.gates.limit_model_calls)
+
+    def test_the_review_still_needs_its_own_approval_before_a_pr(self):
+        self.assertIn(self.review_tools.require_review_approval,
+                      self.as_list(self.agent.reviewer.before_tool_callback))
+
+    def test_coding_can_fix_a_test_file_it_created(self):
+        names = [getattr(t, "__name__", getattr(t, "name", "")) for t in self.agent.developer.tools]
+        self.assertIn("edit_new_test", names)
+
+
 class AuditDecision(GateToolsTest):
 
     def test_gate_fields(self):

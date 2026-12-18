@@ -168,7 +168,9 @@ feedback above; address it fully:
 4. Every acceptance criterion needs a test. Add tests for the criteria you implement.
 5. Call run_tests. If it fails, read the output, fix, and run again, at most three times.
    run_tests also runs the same lint check as CI. A LINT FAILED line is a failure: fix
-   every lint error in a file you changed or created.
+   every lint error in a file you changed or created. To fix a test file you created in
+   this run, use edit_new_test; edit_file refuses test files. The tools also stop the
+   tests after a fixed number of runs in one turn: then stop and report what still fails.
 6. Reply with:
    CHANGES: one line per file changed and why, with the story ids it serves.
    TESTS: the final result.

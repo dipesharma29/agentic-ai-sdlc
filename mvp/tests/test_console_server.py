@@ -11,7 +11,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -366,6 +366,74 @@ class Api(unittest.TestCase):
         going = self.client.post("/api/runs/s-demo0002/gate", json={"action": "approve"})
         self.assertEqual(going.status_code, 409)
         self.assertEqual(self.adk.runs, [])
+
+    # ------------------------------------------------------------ one clone, one open run
+
+    @property
+    def console(self):
+        return self.app.state.console
+
+    def later(self, hours: float) -> None:
+        """Move the console's clock forward."""
+        moved = datetime.now(UTC) + timedelta(hours=hours)
+        self.console.clock = lambda: moved
+
+    def test_no_new_run_while_another_waits_at_a_gate(self):
+        self.open_gate("s-demo0002")
+        response = self.client.post("/api/runs", json={"task": "x"})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("s-demo0002", response.json()["detail"])
+        self.assertIn("story review", response.json()["detail"])
+        self.assertEqual(self.adk.runs, [], "nothing was sent to ADK")
+
+    def test_no_new_run_while_another_is_running(self):
+        self.console.driving["s-busy"] = {"driving": True}
+        response = self.client.post("/api/runs", json={"task": "x"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("s-busy", response.json()["detail"])
+
+    def test_a_gate_known_only_from_a_trail_does_not_hold_the_clone(self):
+        # The demo trails show gates, but ADK has no session for them: none can resume.
+        self.assertEqual(self.client.post("/api/runs", json={"task": "x"}).status_code, 201)
+
+    def test_an_answered_gate_frees_the_clone(self):
+        self.open_gate("s-demo0002")
+        self.assertEqual(self.client.post("/api/runs/s-demo0002/gate",
+                                          json={"action": "reject"}).status_code, 202)
+        self.adk.sessions[("user", "s-demo0002")]["events"].append(
+            {"author": "user", "content": {"parts": [{"functionResponse": {
+                "id": "adk-9", "name": "adk_request_confirmation", "response": {"confirmed": False}}}]}})
+        self.assertEqual(self.client.post("/api/runs", json={"task": "x"}).status_code, 201)
+
+    def test_an_old_gate_expires(self):
+        self.open_gate("s-demo0002")
+        self.later(hours=self.console.gate_ttl_hours + 1)
+        detail = self.client.get("/api/runs/s-demo0002").json()
+        self.assertEqual(detail["status"], "expired")
+        self.assertIsNone(detail["gate"])
+        listed = {r["id"]: r["status"] for r in self.client.get("/api/runs").json()}
+        self.assertEqual(listed["s-demo0002"], "expired")
+        response = self.client.post("/api/runs/s-demo0002/gate", json={"action": "approve"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("expired", response.json()["detail"])
+        self.assertEqual(self.adk.runs, [], "the expired gate was never answered")
+
+    def test_an_expired_gate_does_not_hold_the_clone(self):
+        self.open_gate("s-demo0002")
+        self.later(hours=self.console.gate_ttl_hours + 1)
+        self.assertEqual(self.client.post("/api/runs", json={"task": "x"}).status_code, 201)
+
+    def test_a_recent_gate_is_not_expired(self):
+        self.open_gate("s-demo0002")
+        self.later(hours=self.console.gate_ttl_hours - 22)
+        self.assertEqual(self.client.get("/api/runs/s-demo0002").json()["status"], "waiting_story")
+
+    def test_the_gate_lifetime_comes_from_the_environment(self):
+        self.assertEqual(server._ttl_hours(None), 24.0)
+        self.assertEqual(server._ttl_hours("2.5"), 2.5)
+        for bad in ("", "x", "0", "-3"):
+            with self.subTest(value=bad):
+                self.assertEqual(server._ttl_hours(bad), 24.0)
 
     def test_gate_errors_for_unknown_runs_bad_actions_and_adk_down(self):
         self.assertEqual(self.client.post("/api/runs/s-none/gate", json={"action": "approve"}).status_code, 404)

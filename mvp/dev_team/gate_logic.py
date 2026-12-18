@@ -68,6 +68,21 @@ MAX_DESIGN_ROUNDS = 2
 # The last run_tests result of the run, for the PR body's test section.
 LAST_TESTS = "last_tests"
 DESIGN_NOT_SUBMITTED = "The Architecture agent did not submit its design for review."
+# The agent/ branch this run works on, recorded by code once the Orchestrator is done. Every
+# agent after it may touch the clone only on this branch: all runs share one clone, and a
+# run paused at a gate must never read, change or push another run's work.
+RUN_BRANCH = "run_branch"
+# Per agent turn (an agent within one round), counted in code, never left to the prompt:
+# model calls and test runs. Measured on every recorded run to 18 December 2026, a normal
+# turn used at most 32 model calls and 7 test runs (Coding); one stuck turn used 137 and
+# 40, about 12M prompt tokens. The limits are about twice the normal maximum.
+MAX_MODEL_CALLS_PER_TURN = 60
+MAX_TEST_RUNS_PER_TURN = 10
+MODEL_CALLS = "model_calls"
+TEST_RUNS = "test_runs"
+# The round each agent's turn belongs to. Agents not listed have one turn per run.
+_TURN_ROUND = {"code_analysis": STORY_ROUND, "architecture": DESIGN_ROUND,
+               "coding": BUILD_ROUND, "testing": BUILD_ROUND, "code_review": BUILD_ROUND}
 
 # State keys that belong to one run. Cleared when a new run starts, so an approval left
 # in a reused session can never satisfy a gate in the next run.
@@ -76,7 +91,57 @@ RUN_KEYS = (STORY_VERDICT, REVIEW_VERDICT, "story_feedback", "approved_story",
             STORY_ROUND, STORY_ASKED, APPROVED_STORIES, STORY_IDS_LOCKED, STORY_IDS_DROPPED,
             JARGON_REFUSALS, SPLIT_REFUSALS,
             DESIGN_VERDICT, DESIGN_FEEDBACK, DESIGN_ROUND, DESIGN_ASKED, APPROVED_DESIGN,
-            LAST_TESTS)
+            LAST_TESTS, RUN_BRANCH, MODEL_CALLS, TEST_RUNS)
+
+
+def branch_action(run_branch, current: str, clean: bool) -> tuple[str, str | None]:
+    """What to do before an agent touches the clone: ("ok", None) on the run's own branch;
+    ("switch", None) when another branch is checked out but nothing is uncommitted, so the
+    run's branch can be checked out again; ("refuse", why) otherwise.
+
+    Args:
+        run_branch: state RUN_BRANCH; anything but a non-empty string means none recorded.
+        current: the branch the clone is on.
+        clean: whether the clone has no uncommitted changes.
+    """
+    if not isinstance(run_branch, str) or not run_branch:
+        return "refuse", ("This run has no recorded working branch: it started before runs "
+                          "were tied to their own branch, or its branch was never created. "
+                          "Nothing in the clone may be read, changed or pushed for it. Stop "
+                          "and report that a new run must be started.")
+    if current == run_branch:
+        return "ok", None
+    if clean:
+        return "switch", None
+    return "refuse", (f"The clone is on '{current}' with uncommitted changes from another run, "
+                      f"not on this run's branch '{run_branch}'. Another run is using the "
+                      "clone. Stop and report that this run must wait until that run is done.")
+
+
+def turn_key(agent: str, state: dict) -> str:
+    """The key of an agent's current turn for MODEL_CALLS and TEST_RUNS: the agent and the
+    round it is in, e.g. "coding:2". Agents with no round use round 0."""
+    value = state.get(_TURN_ROUND.get(agent, ""))
+    round_no = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return f"{agent}:{round_no}"
+
+
+def count_turn(counts, key: str, limit: int) -> tuple[dict, bool]:
+    """(updated counts, allowed) for one more call in the turn named key. A call over the
+    limit is not counted and not allowed.
+
+    Args:
+        counts: the state dict of counts per turn; anything but a dict counts as empty.
+        key: from turn_key.
+        limit: the most calls allowed in one turn.
+    """
+    counts = dict(counts) if isinstance(counts, dict) else {}
+    used = counts.get(key)
+    used = used if isinstance(used, int) and not isinstance(used, bool) else 0
+    if used >= limit:
+        return counts, False
+    counts[key] = used + 1
+    return counts, True
 
 
 def pr_outcome(confirmed: bool, payload) -> tuple[str, str]:

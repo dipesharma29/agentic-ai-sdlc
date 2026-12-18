@@ -54,6 +54,9 @@ STORIES = {"feature_summary": "Paging", "stories": [story("S1", "Paging"),
 DESIGN = {"design_impact": False, "summary": "No design impact: one route gains paging."}
 
 
+RUN_BRANCH = "agent/test-run"
+
+
 @unittest.skipUnless(HAS_ADK, "google-adk is not installed (runs in the Docker image)")
 class GatesThroughTheLoops(unittest.TestCase):
 
@@ -102,7 +105,11 @@ class GatesThroughTheLoops(unittest.TestCase):
                 mock.patch.object(self.gates, "_record", side_effect=self._record),
                 mock.patch.object(self.gates, "_write_story_file",
                                   return_value={"status": "written", "path": "docs/stories/x.md"}),
-                mock.patch.object(self.gates.tools, "docs_changes", return_value=docs)):
+                mock.patch.object(self.gates.tools, "docs_changes", return_value=docs),
+                # The run's own branch, as the Orchestrator records it (gates.ensure_branch);
+                # the clone itself is never touched.
+                mock.patch.object(self.gates.tools, "_current_branch", return_value=RUN_BRANCH),
+                mock.patch.object(self.gates.tools, "is_clean", return_value=True)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -135,7 +142,8 @@ class GatesThroughTheLoops(unittest.TestCase):
     async def _start(self) -> list:
         session = await self.runner.session_service.create_session(
             app_name="gates_test", user_id="u",
-            state={"plan": "GOAL: paging", "lessons": "none yet"})
+            state={"plan": "GOAL: paging", "lessons": "none yet",
+                   self.logic.RUN_BRANCH: RUN_BRANCH})
         self.session_id = session.id
         return await self._run(types.Content(role="user", parts=[types.Part(text="Go")]))
 

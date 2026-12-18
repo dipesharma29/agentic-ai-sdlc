@@ -503,6 +503,35 @@ class StoryRounds(unittest.TestCase):
                          ["sent_back", "sent_back", "rejected"])
 
 
+class GateExpiry(unittest.TestCase):
+    """last_activity and gate_expired: when an unanswered gate stops being answerable."""
+
+    NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+
+    def test_the_later_of_trail_and_session_counts(self):
+        records = [{"ts": "2026-12-17T10:00:00.000+00:00"}, {"ts": "2026-12-17T11:00:00.000+00:00"}]
+        session = {"lastUpdateTime": datetime(2026, 12, 18, 9, 0, tzinfo=UTC).timestamp()}
+        self.assertEqual(runs.last_activity(records, None), datetime(2026, 12, 17, 11, 0, tzinfo=UTC))
+        self.assertEqual(runs.last_activity(records, session), datetime(2026, 12, 18, 9, 0, tzinfo=UTC))
+        self.assertEqual(runs.last_activity([], session), datetime(2026, 12, 18, 9, 0, tzinfo=UTC))
+
+    def test_a_gate_older_than_the_lifetime_has_expired(self):
+        records = [{"ts": "2026-12-17T11:59:00+00:00"}]
+        self.assertTrue(runs.gate_expired(records, None, self.NOW, ttl_hours=24))
+        self.assertFalse(runs.gate_expired(records, None, self.NOW, ttl_hours=25))
+
+    def test_unknown_age_never_expires(self):
+        for records, session in (([], None), ([{"ts": "garbage"}], {}),
+                                 ([], {"lastUpdateTime": "x"}), ([], {"lastUpdateTime": True})):
+            with self.subTest(records=records, session=session):
+                self.assertIsNone(runs.last_activity(records, session))
+                self.assertFalse(runs.gate_expired(records, session, self.NOW, ttl_hours=1))
+
+    def test_a_time_without_a_zone_is_utc(self):
+        self.assertEqual(runs.last_activity([{"ts": "2026-12-18T10:00:00"}], None),
+                         datetime(2026, 12, 18, 10, 0, tzinfo=UTC))
+
+
 class Loading(unittest.TestCase):
 
     def test_trails_are_read_in_seq_order_skipping_bad_lines(self):

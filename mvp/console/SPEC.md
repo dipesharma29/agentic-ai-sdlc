@@ -129,7 +129,8 @@ of session -> {driving: bool, last_error}. The UI polls (every 2 s while a run i
 - `waiting_story` / `waiting_pr`: ADK reports a pending confirmation of that gate.
 - `pr_opened` (pr_url present), `committed` (committed_locally), `stopped` (story or PR
   rejected with no comment, or sent back in the last round of its loop), `failed` (run_error, or a model/agent error ending the run),
-  `finished` otherwise.
+  `expired` (a gate nobody answered for more than `GATE_TTL_HOURS`, default 24: it can
+  no longer be answered), `finished` otherwise.
 
 ## API (JSON; errors are `{"detail": "..."}` with a 4xx/5xx code)
 
@@ -138,7 +139,9 @@ of session -> {driving: bool, last_error}. The UI polls (every 2 s while a run i
 - `GET /api/runs` -> `[{id, task, status, started_at, ended_at, duration_ms, tokens{prompt,
   output}, cost_usd, pr_url, current_agent, tests{passed, failed, total}|null, gate|null}]`
   newest first. One entry per trail file, merged with sessions known to ADK.
-- `POST /api/runs` body `{task}` -> `{id}` (201). Empty task -> 422.
+- `POST /api/runs` body `{task}` -> `{id}` (201). Empty task -> 422. 409 while another
+  run is open: one this console is driving, or one at a gate ADK can resume that has not
+  expired. Every run works in the same clone, so only one may hold it.
 - `GET /api/runs/{id}` -> the summary fields plus:
   - `stages`: the fixed pipeline `orchestrator, code_analysis, story_gate, architecture,
     coding, testing, code_review, pr_gate`, each `{key, label, state:
@@ -167,8 +170,8 @@ of session -> {driving: bool, last_error}. The UI polls (every 2 s while a run i
   - PR gate: approve -> confirmed; send_back -> not confirmed + comment (required: goes to
     Coding); reject -> not confirmed, no comment (stops); edit -> 422.
   - send_back when `can_send_back` is false -> 422 (no round left: approve, edit or reject).
-  - 409 if no gate is pending or the call_id changed; 202 on success (run continues in
-    the background).
+  - 409 if no gate is pending, the call_id changed, or the gate expired; 202 on success
+    (run continues in the background).
 - `GET /api/stories` -> every story across runs `[{run_id, task, version, verdict,
   user_story, acceptance_criteria, out_of_scope, comment, proposed_at}]`, newest first.
 - `GET /api/feedback` -> feedback store decisions, newest first, plus `?gate=story|pr`.

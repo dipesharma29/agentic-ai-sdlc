@@ -18,6 +18,7 @@ const RUN: Record<RunStatus, BadgeSpec> = {
   finished: { label: "Finished", family: "neutral" },
   stopped: { label: "Stopped", family: "stopped" },
   failed: { label: "Failed", family: "danger" },
+  expired: { label: "Gate expired", family: "stopped" },
 };
 
 const VERDICT: Record<StoryVerdict, BadgeSpec> = {

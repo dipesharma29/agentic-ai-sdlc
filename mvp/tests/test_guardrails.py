@@ -344,6 +344,73 @@ class BranchRequirement(GuardrailTest):
         self.assertRefused(self.tools.commit_and_open_pr("title", "body"), "not on an agent/ branch")
 
 
+class LeftoversAndRunBranch(GuardrailTest):
+    """A run that ends without a PR must not block the next one, and a run paused at a gate
+    gets its own branch back only when that loses nothing (park_leftovers, switch_branch)."""
+
+    def leave_work_on(self, name: str) -> str:
+        self.assertEqual(self.tools.create_branch(name)["status"], "success")
+        self.assertEqual(self.tools.edit_file("src/page.html", "unique line", "half-done")["status"],
+                         "success")
+        return self.tools._current_branch()
+
+    def test_a_clean_clone_on_the_base_branch_is_left_alone(self):
+        self.assertEqual(self.tools.park_leftovers("x"), {"status": "clean"})
+        self.assertEqual(self.tools._current_branch(), "main")
+
+    def test_leftovers_are_committed_on_their_own_branch_and_never_lost(self):
+        branch = self.leave_work_on("rejected-run")
+        result = self.tools.park_leftovers("run e-1 started")
+        self.assertEqual((result["status"], result["branch"]), ("set_aside", branch), result)
+        self.assertEqual(self.tools._current_branch(), "main")
+        self.assertTrue(self.tools.is_clean())
+        self.assertIn("half-done", git(self.repo, "show", f"{branch}:src/page.html").stdout)
+        self.assertIn("Set aside, not pushed", git(self.repo, "log", "-1", "--format=%s", branch).stdout)
+        self.assertNotIn("half-done", (self.repo / "src" / "page.html").read_text(encoding="utf-8"))
+
+    def test_after_leftovers_are_set_aside_the_next_run_can_branch(self):
+        self.leave_work_on("rejected-run")
+        self.assertRefused(self.tools.create_branch("next-run"), "uncommitted changes")
+        self.tools.park_leftovers("x")
+        self.assertEqual(self.tools.create_branch("next-run")["status"], "success")
+
+    def test_a_humans_uncommitted_work_off_agent_branches_is_never_touched(self):
+        (self.repo / "src" / "page.html").write_text("a human's edit\n", encoding="utf-8")
+        result = self.tools.park_leftovers("x")
+        self.assertEqual(result["status"], "skipped", result)
+        self.assertEqual(self.tools._current_branch(), "main")
+        self.assertEqual((self.repo / "src" / "page.html").read_text(encoding="utf-8"), "a human's edit\n")
+        self.assertEqual(git(self.repo, "rev-list", "--count", "HEAD").stdout.strip(), "1")
+
+    def test_a_clean_clone_left_on_an_agent_branch_goes_back_to_the_base(self):
+        self.assertEqual(self.tools.create_branch("finished-run")["status"], "success")
+        result = self.tools.park_leftovers("x")
+        self.assertEqual(result, {"status": "clean", "left": "agent/finished-run"})
+        self.assertEqual(self.tools._current_branch(), "main")
+
+    def test_switch_branch_returns_a_paused_run_to_its_branch(self):
+        branch = self.leave_work_on("paused-run")
+        self.tools.park_leftovers("x")
+        result = self.tools.switch_branch(branch)
+        self.assertEqual(result, {"status": "success", "branch": branch})
+        self.assertIn("half-done", (self.repo / "src" / "page.html").read_text(encoding="utf-8"))
+
+    def test_switch_branch_refuses_when_it_would_carry_or_lose_changes(self):
+        branch = self.leave_work_on("paused-run")
+        self.tools.park_leftovers("x")
+        (self.repo / "src" / "page.html").write_text("another run's edit\n", encoding="utf-8")
+        self.assertRefused(self.tools.switch_branch(branch), "uncommitted changes")
+        self.assertEqual(self.tools._current_branch(), "main")
+
+    def test_switch_branch_only_goes_to_agent_branches(self):
+        self.assertRefused(self.tools.switch_branch("main"), "not an agent/ branch")
+
+    def test_the_helpers_are_not_agent_tools(self):
+        agent_py = (Path(__file__).resolve().parents[1] / "dev_team" / "agent.py").read_text(encoding="utf-8")
+        for name in ("park_leftovers", "switch_branch", "is_clean"):
+            self.assertNotIn(f"tools.{name}", agent_py, f"{name} must stay code-only")
+
+
 class ExactMatchEdits(GuardrailTest):
     """A replacement that is not unique is a guess, so it is refused."""
 

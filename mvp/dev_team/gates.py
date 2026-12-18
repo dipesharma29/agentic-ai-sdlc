@@ -26,6 +26,7 @@ import os
 from datetime import UTC, datetime
 
 from google.adk.agents.callback_context import CallbackContext
+from google.adk.models import LlmRequest, LlmResponse
 from google.adk.tools import FunctionTool, ToolContext
 from google.adk.tools.base_tool import BaseTool
 from google.genai import types
@@ -77,6 +78,12 @@ def start_run(callback_context: CallbackContext) -> None:
     this never clears an approval the resumed run still needs.
     """
     state = callback_context.state
+    # An earlier run that ended without a pull request left its files uncommitted on its
+    # branch; without this, create_branch refuses and the whole run is skipped.
+    leftovers = tools.park_leftovers(
+        f"left uncommitted by an earlier run; set aside when run {callback_context.invocation_id} started")
+    if leftovers.get("status") not in ("clean", None):
+        log.warning("Clone leftovers at run start: %s", leftovers)
     for key in logic.RUN_KEYS:
         if state.get(key) is not None:
             state[key] = None
@@ -98,13 +105,16 @@ def ensure_branch(callback_context: CallbackContext) -> None:
     not, a branch is created here, and if that fails the run is stopped.
     """
     branch = tools._current_branch()
-    if branch.startswith(tools.BRANCH_PREFIX):
-        return None
-    created = tools.create_branch(f"task-{callback_context.invocation_id[-8:]}")
-    if created.get("status") != "success":
-        callback_context.state["run_blocked"] = (
-            f"No agent/ branch (on '{branch}'), and creating one failed: "
-            f"{created.get('message')}. A human must clean up the clone.")
+    if not branch.startswith(tools.BRANCH_PREFIX):
+        created = tools.create_branch(f"task-{callback_context.invocation_id[-8:]}")
+        if created.get("status") != "success":
+            callback_context.state["run_blocked"] = (
+                f"No agent/ branch (on '{branch}'), and creating one failed: "
+                f"{created.get('message')}. A human must clean up the clone.")
+            return None
+        branch = created["branch"]
+    # From here on, every agent of this run works only on this branch (require_own_branch).
+    callback_context.state[logic.RUN_BRANCH] = branch
     return None
 
 
@@ -148,6 +158,66 @@ def require_not_blocked(callback_context: CallbackContext) -> types.Content | No
     """before_agent_callback for Code Analysis: skip it if the run was stopped."""
     reason = logic.blocked_reason(callback_context.state.to_dict(), needs_story=False)
     return _skip(callback_context.agent_name, reason) if reason else None
+
+
+def require_own_branch(tool: BaseTool, args: dict, tool_context: ToolContext) -> dict | None:
+    """before_tool_callback for every agent after the Orchestrator: the run touches the clone
+    only on its own branch (state run_branch).
+
+    All runs share one clone. A run paused at a gate can find another run's branch checked
+    out when it resumes: if nothing is uncommitted, its own branch is checked out again and
+    the tool runs; otherwise the tool is refused, so one run never reads, changes, tests or
+    pushes another run's work. A run with no recorded branch (started before this check)
+    is refused everything. Returning a dict skips the tool and hands the dict to the model.
+    """
+    run_branch = tool_context.state.get(logic.RUN_BRANCH)
+    action, why = logic.branch_action(run_branch, tools._current_branch(), tools.is_clean())
+    if action == "switch":
+        switched = tools.switch_branch(run_branch)
+        if switched.get("status") == "success":
+            return None
+        why = f"Could not check out this run's branch '{run_branch}': {switched.get('message')}"
+    if action == "ok":
+        return None
+    return {"status": "error", "message": why}
+
+
+def limit_test_runs(tool: BaseTool, args: dict, tool_context: ToolContext) -> dict | None:
+    """before_tool_callback: at most MAX_TEST_RUNS_PER_TURN run_tests calls per agent turn.
+    A refused call is reported to the model, which then has to stop and report."""
+    if tool.name != "run_tests":
+        return None
+    state = tool_context.state
+    counts, allowed = logic.count_turn(state.get(logic.TEST_RUNS),
+                                       logic.turn_key(tool_context.agent_name, state.to_dict()),
+                                       logic.MAX_TEST_RUNS_PER_TURN)
+    if not allowed:
+        return {"status": "error",
+                "message": f"Test-run limit reached: {logic.MAX_TEST_RUNS_PER_TURN} runs in "
+                           "this turn. Do not run the tests again. Stop, and report what still "
+                           "fails and why, so the reviewer and the human can decide."}
+    state[logic.TEST_RUNS] = counts
+    return None
+
+
+def limit_model_calls(callback_context: CallbackContext,
+                      llm_request: LlmRequest) -> LlmResponse | None:
+    """before_model_callback for every agent: at most MAX_MODEL_CALLS_PER_TURN model calls
+    per agent turn. Past the limit no call is made: the agent's turn ends with a reply that
+    says why, and the run goes on to the next agent and the human gates."""
+    state = callback_context.state
+    counts, allowed = logic.count_turn(state.get(logic.MODEL_CALLS),
+                                       logic.turn_key(callback_context.agent_name, state.to_dict()),
+                                       logic.MAX_MODEL_CALLS_PER_TURN)
+    if allowed:
+        state[logic.MODEL_CALLS] = counts
+        return None
+    log.warning("%s reached the model-call limit (%s)", callback_context.agent_name,
+                logic.MAX_MODEL_CALLS_PER_TURN)
+    return LlmResponse(content=types.Content(role="model", parts=[types.Part(
+        text=f"Stopped: {callback_context.agent_name} reached the limit of "
+             f"{logic.MAX_MODEL_CALLS_PER_TURN} model calls in one turn. The work so far is "
+             "on the branch; the next agents and the human review decide what happens.")]))
 
 
 def remember_tests(tool: BaseTool, args: dict, tool_context: ToolContext,

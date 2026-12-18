@@ -45,6 +45,9 @@ if HAS_ADK:
 COMMENT = "Keep the old /api/items endpoint working; add the new one beside it."
 
 
+RUN_BRANCH = "agent/test-run"
+
+
 @unittest.skipUnless(HAS_ADK, "google-adk is not installed (runs in the Docker image)")
 class PrSendBackThroughTheLoop(unittest.TestCase):
 
@@ -100,7 +103,11 @@ class PrSendBackThroughTheLoop(unittest.TestCase):
         for patch in (
                 mock.patch.object(self.gates, "_record", side_effect=self._record),
                 mock.patch.object(self.review_tools.tools, "run_tests",
-                                  return_value={"status": "passed"})):
+                                  return_value={"status": "passed"}),
+                # The run's own branch, as the Orchestrator records it (gates.ensure_branch);
+                # the clone itself is never touched.
+                mock.patch.object(self.gates.tools, "_current_branch", return_value=RUN_BRANCH),
+                mock.patch.object(self.gates.tools, "is_clean", return_value=True)):
             patch.start()
             self.addCleanup(patch.stop)
         self.models = {role: self.ScriptedLlm(role=role, instructions=[])
@@ -135,7 +142,7 @@ class PrSendBackThroughTheLoop(unittest.TestCase):
     async def _start(self) -> list:
         state = {"plan": "GOAL: paging", "analysis": "ROOT CAUSES: none",
                  self.logic.STORY_VERDICT: self.logic.APPROVED, "approved_story": "As a clerk...",
-                 self.logic.DESIGN_VERDICT: self.logic.APPROVED}
+                 self.logic.DESIGN_VERDICT: self.logic.APPROVED, self.logic.RUN_BRANCH: RUN_BRANCH}
         session = await self.runner.session_service.create_session(
             app_name="sendback_test", user_id="u", state=state)
         self.session_id = session.id

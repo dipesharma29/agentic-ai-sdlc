@@ -9,6 +9,8 @@ export type RunStatus =
   | "committed"
   | "stopped"
   | "failed"
+  /** A gate nobody answered within GATE_TTL_HOURS: it can no longer be answered. */
+  | "expired"
   | "finished";
 
 export type GateKind = "story" | "architecture" | "pr";
