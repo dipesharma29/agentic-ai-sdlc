@@ -9,7 +9,8 @@ Two limits are enforced here in code rather than asked for in a prompt:
   round lifts that hold, gates.start_build_round);
 - no pull request can be opened unless the reviewer approved in this run;
 - the PR body ends with a "## Test results" section written from the last test run, after
-  a "## Not built" section listing any story a human dropped at the story review.
+  a "## Not built" section listing any story a human dropped at the story review;
+- a run opens at most one pull request: a second call returns the one already opened.
 """
 
 from typing import Any
@@ -69,13 +70,22 @@ def commit_and_open_pr(title: str, body: str, tool_context: ToolContext) -> dict
         title: short PR title.
         body: PR description: the task, root cause, what changed, test result.
     """
+    state = tool_context.state
+    # ADK can run an approved tool twice (google/adk-python#8429); the pull request this
+    # run already opened is returned, and GitHub is not asked again.
+    opened = state.get(gate_logic.PR_OPENED)
+    if isinstance(opened, dict) and opened.get("pr_url"):
+        return {"status": "success", **opened, "already_open": True,
+                "message": "This run already opened this pull request; it was not opened again."}
     # Both sections are written by code, never by the model: the dropped stories from the
     # human's decisions, the test results from the last real test run.
-    state = tool_context.state
     sections = [gate_logic.format_dropped_section(state.get(gate_logic.DROPPED_STORIES)),
                 gate_logic.format_test_section(state.get(gate_logic.LAST_TESTS))]
-    return tools.commit_and_open_pr(
+    result = tools.commit_and_open_pr(
         title, "\n\n".join([str(body or "").rstrip(), *(s for s in sections if s)]))
+    if result.get("status") == "success" and result.get("pr_url"):
+        state[gate_logic.PR_OPENED] = {"branch": result.get("branch"), "pr_url": result["pr_url"]}
+    return result
 
 
 def require_review_approval(tool: BaseTool, args: dict[str, Any],

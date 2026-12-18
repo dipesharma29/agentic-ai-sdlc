@@ -21,10 +21,21 @@ PR_FEEDBACK = "pr_feedback"
 PR_SENT_BACK = "pr_sent_back"
 # The number of the build round under way (1, 2, ...), set when each Coding turn starts.
 BUILD_ROUND = "build_round"
-# Build rounds (Coding -> Testing -> Code Review): the build LoopAgent's max_iterations. A
-# review's request for changes, or a human sending the PR back with a reason, starts
-# another; a send-back in the last round has no round left, so it stops the run instead.
+# Build rounds (Coding -> Testing -> Code Review) have two limits, counted apart, so the
+# Code Review agent can never use up the human's send-backs:
+# - MAX_REVIEW_ROUNDS: rounds that start without a human send-back (the first round, and
+#   each one after Code Review asked for changes). One more is refused: the run stops.
+# - MAX_PR_SEND_BACKS: a human's send-backs at the PR review. One more is a rejection.
+# The build LoopAgent's max_iterations is their sum, so ADK never ends a round code allows.
 MAX_REVIEW_ROUNDS = 3
+MAX_PR_SEND_BACKS = 2
+MAX_BUILD_ROUNDS = MAX_REVIEW_ROUNDS + MAX_PR_SEND_BACKS
+# How many build rounds of each kind have started, and how many times a human sent the
+# pull request back.
+REVIEW_ROUNDS = "review_rounds"
+PR_SEND_BACKS = "pr_send_backs"
+REVIEW_ROUNDS_USED = (f"Code Review did not approve the change in {MAX_REVIEW_ROUNDS} rounds, "
+                      "so the run stops. Nothing was pushed.")
 # Story rounds: how many times the story gate opened for a human in this run. Counted
 # when submit_stories opens the gate, not per Code Analysis turn: a send-back is often
 # revised inside the same turn, and counting turns left it in round 1 for ever.
@@ -74,6 +85,9 @@ APPROVED_DESIGN = "approved_design"
 MAX_DESIGN_ROUNDS = 2
 # The last run_tests result of the run, for the PR body's test section.
 LAST_TESTS = "last_tests"
+# The pull request this run opened ({branch, pr_url}). A second commit_and_open_pr in the
+# same run (ADK can run an approved tool twice) returns it instead of touching GitHub.
+PR_OPENED = "pr_opened"
 DESIGN_NOT_SUBMITTED = "The Architecture agent did not submit its design for review."
 # The agent/ branch this run works on, recorded by code once the Orchestrator is done. Every
 # agent after it may touch the clone only on this branch: all runs share one clone, and a
@@ -99,7 +113,8 @@ RUN_KEYS = (STORY_VERDICT, REVIEW_VERDICT, "story_feedback", "approved_story",
             DROPPED_STORIES, BUILD_SCOPE,
             JARGON_REFUSALS, SPLIT_REFUSALS,
             DESIGN_VERDICT, DESIGN_FEEDBACK, DESIGN_ROUND, DESIGN_ASKED, APPROVED_DESIGN,
-            LAST_TESTS, RUN_BRANCH, MODEL_CALLS, TEST_RUNS)
+            LAST_TESTS, RUN_BRANCH, MODEL_CALLS, TEST_RUNS, REVIEW_ROUNDS, PR_SEND_BACKS,
+            PR_OPENED)
 
 
 def branch_action(run_branch, current: str, clean: bool) -> tuple[str, str | None]:
@@ -184,17 +199,38 @@ def rounds_left(build_round, max_rounds: int = MAX_REVIEW_ROUNDS) -> bool:
     return build_round < max_rounds
 
 
-def pr_send_back_outcome(verdict: str, comment: str, build_round,
-                         max_rounds: int = MAX_REVIEW_ROUNDS) -> tuple[str, str]:
-    """(verdict, comment) for a PR-gate answer, given the build round it came in.
+def pr_send_back_outcome(verdict: str, comment: str, send_backs,
+                         max_send_backs: int = MAX_PR_SEND_BACKS) -> tuple[str, str]:
+    """(verdict, comment) for a PR-gate answer, given how many times a human already sent
+    this run's pull request back.
 
-    A send-back in the last build round cannot get another round (the LoopAgent has no
-    iterations left), so it is a rejection: the run stops, and the human's reason is kept
-    as the rejection's comment. Every other answer is returned unchanged.
+    A send-back beyond max_send_backs is a rejection: the run stops, and the human's reason
+    is kept as the rejection's comment. Code Review's own rounds do not count here. Every
+    other answer is returned unchanged.
     """
-    if verdict == CHANGES_REQUESTED and not rounds_left(build_round, max_rounds):
+    if verdict == CHANGES_REQUESTED and not rounds_left(send_backs, max_send_backs):
         return REJECTED, comment
     return verdict, comment
+
+
+def next_build_round(state: dict) -> tuple[dict, bool]:
+    """(the state changes for a build round that is starting, whether it may run).
+
+    A round that follows a human's send-back is the human's round; any other is a Code
+    Review round, and one beyond MAX_REVIEW_ROUNDS may not run. BUILD_ROUND counts every
+    round either way.
+    """
+    done = state.get(BUILD_ROUND)
+    updates = {BUILD_ROUND: (done if isinstance(done, int) else 0) + 1}
+    if state.get(PR_SENT_BACK):
+        updates[PR_SENT_BACK] = None
+        return updates, True
+    reviews = state.get(REVIEW_ROUNDS)
+    reviews = (reviews if isinstance(reviews, int) else 0) + 1
+    if reviews > MAX_REVIEW_ROUNDS:
+        return {"run_blocked": REVIEW_ROUNDS_USED}, False
+    updates[REVIEW_ROUNDS] = reviews
+    return updates, True
 
 
 def pr_state_updates(verdict: str, comment: str) -> dict:
@@ -611,11 +647,42 @@ def format_test_section(result) -> str:
             lines.append("\nFailing tests:\n")
             lines += [f"- `{f.get('test')}`: {str(f.get('message') or '').splitlines()[0][:200]}"
                       if f.get("message") else f"- `{f.get('test')}`" for f in failures[:50]]
+        cases = format_test_cases(tests.get("cases"), tests.get("total"))
+        if cases:
+            lines.append("\n" + cases)
     elif result.get("message"):
         lines.append(f"- {result['message']}")
     else:
         lines.append("- This repository does not report individual tests.")
     return head + "\n".join(lines) + "\n"
+
+
+# The PR body's list of test cases stays well inside GitHub's 65,536-character body limit.
+MAX_PR_CASES = 300
+MAX_PR_CASES_CHARS = 20_000
+
+
+def format_test_cases(cases, total=None) -> str:
+    """Every test case of the last test run, folded, for the PR body: one line per test
+    with its outcome, so a reviewer on GitHub sees which tests ran. "" when the repo did
+    not report test cases."""
+    rows = [c for c in cases or [] if isinstance(c, dict) and str(c.get("test") or "").strip()]
+    if not rows:
+        return ""
+    lines, used = [], 0
+    for c in rows[:MAX_PR_CASES]:
+        name = str(c["test"]).replace("`", "'")[:300]
+        line = f"- {str(c.get('outcome') or 'unknown')}: `{name}`"
+        if used + len(line) > MAX_PR_CASES_CHARS:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    counted = isinstance(total, int) and not isinstance(total, bool) and total >= len(rows)
+    count = total if counted else len(rows)
+    if len(lines) < count:
+        lines.append(f"- and {count - len(lines)} more, not listed here")
+    return ("<details>\n<summary>All " + str(count) + " test cases</summary>\n\n"
+            + "\n".join(lines) + "\n\n</details>")
 
 
 def format_lessons(decisions: list) -> str:

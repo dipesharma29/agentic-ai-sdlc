@@ -8,7 +8,7 @@ database is an empty list, never an error, and is never created by reading.
 import os
 from pathlib import Path
 
-from feedback.store import DEFAULT_DB, SqliteFeedbackStore
+from feedback.store import DEFAULT_DB, SqliteFeedbackStore, is_lesson
 
 GATES = ("story", "architecture", "pr")
 
@@ -50,6 +50,8 @@ def decisions(path: str | os.PathLike | None = None, gate: str | None = None,
     Each row has the store's fields, "gate" (the stage), and "session_id" and "task": the
     console run the decision belongs to and its task, or None and "" when no audit trail
     names its invocation (an old or deleted trail). Link to session_id, never to run_id.
+    "lesson" is the human's switch; "used_as_lesson" says whether later runs read it (a
+    correction with a comment, switched on).
 
     Args:
         path: the SQLite file; defaults to db_path(). Missing means no decisions.
@@ -72,8 +74,29 @@ def decisions(path: str | os.PathLike | None = None, gate: str | None = None,
             continue
         doc = d.to_document()
         doc["gate"] = d.stage
+        doc["used_as_lesson"] = is_lesson(d)
         found = sessions.get(d.run_id) or {}
         doc["session_id"] = found.get("session_id")
         doc["task"] = found.get("task", "")
         rows.append(doc)
     return rows
+
+
+def set_lesson(path: str | os.PathLike | None, decision_id: str, lesson: bool) -> bool:
+    """Switch one decision on or off as a lesson for later runs. False if the database or
+    the decision does not exist; a missing database is never created.
+
+    Args:
+        path: the SQLite file; defaults to db_path().
+        decision_id: the decision's id.
+        lesson: False keeps it out of every later run's lessons.
+
+    Raises:
+        ValueError: lesson is not a bool.
+    """
+    if not isinstance(lesson, bool):
+        raise ValueError("lesson must be true or false")
+    path = Path(path) if path else db_path()
+    if not path.is_file():
+        return False
+    return SqliteFeedbackStore(path).set_lesson(str(decision_id), lesson)

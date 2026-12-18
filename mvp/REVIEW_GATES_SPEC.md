@@ -50,7 +50,9 @@ Orchestrator -> [ Code Analysis + story review ] x up to 3
 |---|---|
 | `MAX_STORY_ROUNDS` | 3: two send-backs, then approve, edit or drop only |
 | `MAX_DESIGN_ROUNDS` | 2 |
-| `MAX_REVIEW_ROUNDS` | 3 (unchanged) |
+| `MAX_REVIEW_ROUNDS` | 3: Code Review's own rounds (rounds that do not follow a human send-back); a 4th stops the run |
+| `MAX_PR_SEND_BACKS` | 2: a human's send-backs at the PR review, counted apart, so Code Review never uses them up; a 3rd is a rejection |
+| `MAX_BUILD_ROUNDS` | 5: the build loop's `max_iterations`, the sum of the two above |
 | `MAX_STORIES` | 5 |
 | `MAX_JARGON_REFUSALS` | 2, per story round |
 | `MAX_CRITERIA_PER_STORY` | 1: every rule is a story of its own, with its own acceptance criterion |
@@ -208,8 +210,16 @@ Rules:
 ### Gate 3: the PR review (unchanged answers)
 
 - `commit_and_open_pr` appends a `## Test results` section to the PR body. It shows the
-  last `run_tests` result of the run (counts and failing tests), written by code and not by
-  the model. If any story was dropped, a `## Not built` section listing them comes first,
+  last `run_tests` result of the run (counts, failing tests, and every test case with its
+  outcome in a folded `<details>` list, capped at 300 lines and 20,000 characters), written
+  by code and not by the model.
+- `commit_and_open_pr` is safe to call again. It commits only what is uncommitted; with
+  nothing uncommitted but commits ahead of the base it pushes those. It never force-pushes:
+  a refused push leaves the commit on the local branch and says so. It returns the pull
+  request already open for the branch instead of opening a second, and a run remembers the
+  pull request it opened (`pr_opened`), so a second call in the run does not reach GitHub.
+- `create_branch` never reuses a name: one already used locally or on origin gets `-2`,
+  `-3` and so on, so a push cannot clash with an earlier run's branch. If any story was dropped, a `## Not built` section listing them comes first,
   also written by code.
 - `approve_changes` still re-runs the tests.
 

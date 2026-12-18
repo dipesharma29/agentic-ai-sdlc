@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import App from "../App";
 import { installFetch } from "../mocks/fetch";
-import { runDetail } from "../mocks/fixtures";
+import { feedback, runDetail } from "../mocks/fixtures";
 import { setLocale } from "../format";
 import { parseDiff, wordDiff } from "../diff";
 import { collapseModelCalls } from "../components/Timeline";
+import { NEVER_A_LESSON } from "../pages/Feedback";
 
 beforeAll(() => setLocale("en-GB"));
 afterEach(() => {
@@ -99,6 +100,45 @@ describe("Feedback page", () => {
     const cell = (await screen.findByText("Old trail gone.")).closest("tr")!;
     expect(within(cell as HTMLElement).queryByRole("link")).toBeNull();
     expect(cell.querySelector('td[title="e-invocation-orphan"]')).toBeTruthy();
+  });
+
+  it("shows which decisions later runs read, and switches one off", async () => {
+    let sent: unknown = null;
+    const fetchFn = installFetch({
+      "PATCH /api/feedback/1": (init?: RequestInit) => {
+        sent = JSON.parse(String(init?.body));
+        return { ...feedback[0], lesson: false, used_as_lesson: false };
+      },
+    });
+    renderAt("/feedback");
+    const row = (await screen.findByText("Name the fields.")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("Used")).toBeTruthy();
+    const button = within(row).getByRole("button", { name: /Use as a lesson: Name the fields/ });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(button);
+    await waitFor(() => expect(sent).toEqual({ lesson: false }));
+    const patch = fetchFn.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === "PATCH");
+    expect(String(patch?.[0])).toBe("/api/feedback/1");
+  });
+
+  it("marks approvals as never a lesson, and a switched-off one as off", async () => {
+    installFetch();
+    renderAt("/feedback");
+    const approved = (await screen.findByText("Good, keep the mailer.")).closest("tr") as HTMLElement;
+    expect(within(approved).getByText("Never").getAttribute("title")).toBe(NEVER_A_LESSON);
+    expect(within(approved).queryByRole("button")).toBeNull();
+    const off = screen.getByText("Say it in plain words.").closest("tr") as HTMLElement;
+    expect(within(off).getByText("Off")).toBeTruthy();
+    expect(within(off).getByRole("button", { name: /Use as a lesson/ }).textContent).toBe("Turn on");
+  });
+
+  it("shows an error when the switch cannot be saved", async () => {
+    installFetch({ "PATCH /api/feedback/1": () => [404, { detail: "No such decision" }] });
+    renderAt("/feedback");
+    const row = (await screen.findByText("Name the fields.")).closest("tr") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /Use as a lesson/ }));
+    expect(await within(row).findByRole("alert")).toBeTruthy();
+    expect(within(row).getByRole("alert").textContent).toContain("No such decision");
   });
 });
 

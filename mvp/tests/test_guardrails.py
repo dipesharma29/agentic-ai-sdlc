@@ -18,12 +18,15 @@ Run from the repository root::
 """
 
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
+import urllib.error
 from pathlib import Path
 
 TOOLS_PATH = Path(__file__).resolve().parents[1] / "dev_team" / "tools.py"
@@ -643,6 +646,172 @@ class FreshBase(GuardrailTest):
         result = self.tools.create_branch("local-only")
         self.assertEqual(result["status"], "success", result)
         self.assertEqual(result["base"], "main")
+
+
+class FakeGitHub:
+    """Stands in for urllib.request.urlopen: answers the pull-request list (GET) and the
+    create call (POST), and records every request. Nothing reaches the network."""
+
+    def __init__(self, open_prs=(), create=None):
+        self.open_prs = list(open_prs)  # one answer per GET, the last one repeats
+        self.create = create  # a dict to return, or an HTTPError to raise
+        self.requests = []
+
+    def __call__(self, req, timeout=None):
+        self.requests.append((req.get_method(), req.full_url))
+        if req.get_method() == "GET":
+            answer = self.open_prs.pop(0) if len(self.open_prs) > 1 else (self.open_prs or [[]])[0]
+            return self.Response(answer)
+        if isinstance(self.create, Exception):
+            self.create.fp = io.BytesIO(b'{"message": "A pull request already exists"}')
+            raise self.create
+        return self.Response(self.create or {"html_url": "https://github.com/o/r/pull/7"})
+
+    class Response:
+        def __init__(self, data):
+            self.data = json.dumps(data).encode()
+
+        def read(self):
+            return self.data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+
+class BranchNamesAndRetries(GuardrailTest):
+    """A branch name already used is never reused, and commit_and_open_pr is safe to call
+    again: after a failed push it pushes the same commit, and it never opens a second
+    pull request for a branch. It never force-pushes."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pushes = []
+        self.push_fails = []  # stderr for each push that should fail, in order
+        real_git = self.tools._git
+
+        def spy(*args, env=None):
+            if args and args[0] == "push":
+                self.pushes.append(args)
+                if self.push_fails:
+                    return subprocess.CompletedProcess(args, 1, "", self.push_fails.pop(0))
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return real_git(*args, env=env)
+
+        self.tools._git = spy
+
+    def online(self):
+        os.environ["GITHUB_REPO"] = "o/r"
+        os.environ["GITHUB_TOKEN"] = "ghp_test_value"
+
+    def commits(self) -> int:
+        return int(git(self.repo, "rev-list", "--count", "main..HEAD").stdout.strip())
+
+    def change(self):
+        self.on_agent_branch()
+        self.tools.edit_file("src/page.html", "<p>unique line</p>", "<p>changed</p>")
+
+    def test_a_name_used_locally_gets_a_number(self):
+        self.assertEqual(self.tools.create_branch("fix-thing")["branch"], "agent/fix-thing")
+        git(self.repo, "checkout", "--quiet", "main")
+        again = self.tools.create_branch("fix-thing")
+        self.assertEqual(again["branch"], "agent/fix-thing-2", again)
+        self.assertIn("already taken", again["note"])
+        git(self.repo, "checkout", "--quiet", "main")
+        self.assertEqual(self.tools.create_branch("fix-thing")["branch"], "agent/fix-thing-3")
+
+    def test_a_name_used_on_the_remote_gets_a_number(self):
+        origin = Path(tempfile.mkdtemp(prefix="dev-team-origin-")).resolve()
+        self.addCleanup(shutil.rmtree, origin, ignore_errors=True)
+        git(origin, "init", "--quiet", "--bare", "-b", "main")
+        git(self.repo, "remote", "add", "origin", str(origin))
+        git(self.repo, "push", "--quiet", "origin", "main", "main:agent/someone-elses")
+        result = self.tools.create_branch("someone-elses")
+        self.assertEqual(result["branch"], "agent/someone-elses-2", result)
+        self.assertEqual(result["base"], "origin/main")
+
+    def test_without_a_remote_the_name_is_checked_locally(self):
+        result = self.tools.create_branch("local-only")
+        self.assertEqual(result["branch"], "agent/local-only")
+        self.assertNotIn("note", result)
+
+    def test_a_rejected_push_keeps_the_commit_and_a_retry_pushes_it(self):
+        self.online()
+        self.change()
+        self.push_fails = [" ! [rejected]        agent/fix-something -> agent/fix-something (fetch first)"]
+        github = FakeGitHub()
+        with unittest.mock.patch.object(self.tools.urllib.request, "urlopen", github):
+            first = self.tools.commit_and_open_pr("Change", "body")
+            self.assertEqual(first["status"], "error", first)
+            self.assertEqual((first["committed_locally"], first["pushed"]), (True, False))
+            self.assertIn("already has a branch named agent/fix-something", first["message"])
+            self.assertIn("nothing was force-pushed", first["message"])
+            self.assertEqual(github.requests, [], "no pull request without a push")
+            self.assertEqual(self.commits(), 1)
+            second = self.tools.commit_and_open_pr("Change", "body")
+        self.assertEqual(second["status"], "success", second)
+        self.assertEqual(second["pr_url"], "https://github.com/o/r/pull/7")
+        self.assertEqual(self.commits(), 1, "the retry pushes the same commit")
+        self.assertEqual(len(self.pushes), 2)
+        for args in self.pushes:
+            self.assertFalse(any(a in ("-f", "--force", "--force-with-lease") or a.startswith("+")
+                                 for a in args), args)
+
+    def test_any_failed_push_says_the_commit_is_safe(self):
+        self.online()
+        self.change()
+        self.push_fails = ["fatal: unable to access: Could not resolve host"]
+        with unittest.mock.patch.object(self.tools.urllib.request, "urlopen", FakeGitHub()):
+            result = self.tools.commit_and_open_pr("Change", "body")
+        self.assertIn("The push failed", result["message"])
+        self.assertIn("safe on the local branch", result["message"])
+
+    def test_an_open_pull_request_is_returned_not_opened_again(self):
+        self.online()
+        self.change()
+        github = FakeGitHub(open_prs=[[{"html_url": "https://github.com/o/r/pull/3"}]])
+        with unittest.mock.patch.object(self.tools.urllib.request, "urlopen", github):
+            result = self.tools.commit_and_open_pr("Change", "body")
+        self.assertEqual((result["status"], result["pr_url"], result["already_open"]),
+                         ("success", "https://github.com/o/r/pull/3", True))
+        self.assertEqual([m for m, _ in github.requests], ["GET"], "no second pull request")
+        self.assertIn("head=o%3Aagent%2Ffix-something", github.requests[0][1])
+
+    def test_a_pull_request_opened_meanwhile_is_that_pull_request(self):
+        self.online()
+        self.change()
+        github = FakeGitHub(open_prs=[[], [{"html_url": "https://github.com/o/r/pull/9"}]],
+                            create=urllib.error.HTTPError("u", 422, "Unprocessable", None, None))
+        with unittest.mock.patch.object(self.tools.urllib.request, "urlopen", github):
+            result = self.tools.commit_and_open_pr("Change", "body")
+        self.assertEqual((result["status"], result["pr_url"]), ("success", "https://github.com/o/r/pull/9"))
+        self.assertEqual([m for m, _ in github.requests], ["GET", "POST", "GET"])
+
+    def test_a_second_call_after_success_opens_nothing_new(self):
+        self.online()
+        self.change()
+        github = FakeGitHub(open_prs=[[], [{"html_url": "https://github.com/o/r/pull/7"}]])
+        with unittest.mock.patch.object(self.tools.urllib.request, "urlopen", github):
+            first = self.tools.commit_and_open_pr("Change", "body")
+            second = self.tools.commit_and_open_pr("Change", "body")
+        self.assertEqual((first["pr_url"], second["pr_url"]), ("https://github.com/o/r/pull/7",) * 2)
+        self.assertTrue(second["already_open"])
+        self.assertEqual([m for m, _ in github.requests], ["GET", "POST", "GET"])
+        self.assertEqual(self.commits(), 1)
+
+    def test_nothing_uncommitted_and_nothing_ahead_is_refused(self):
+        self.on_agent_branch()
+        self.assertRefused(self.tools.commit_and_open_pr("Change", "body"), "no changes to commit")
+        self.assertEqual(self.pushes, [])
+
+    def test_without_github_settings_a_retry_still_reports_the_local_commit(self):
+        self.change()
+        first = self.tools.commit_and_open_pr("Change", "body")
+        second = self.tools.commit_and_open_pr("Change", "body")
+        self.assertTrue(first["committed_locally"] and second["committed_locally"])
+        self.assertEqual(self.commits(), 1)
 
 
 JUNIT = """<?xml version="1.0" encoding="utf-8"?>

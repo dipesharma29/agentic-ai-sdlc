@@ -391,7 +391,9 @@ def build_trail(rounds: int, *answers) -> list[dict]:
 
 
 class BuildRounds(unittest.TestCase):
-    """A PR send-back in the last build round has no round to go to."""
+    """The PR review has its own rounds: a human's send-backs are counted apart from Code
+    Review's rounds, so Code Review can never use them up. A send-back past the human's
+    limit has no round to go to."""
 
     def test_rounds_count_coding_turns_of_the_current_task(self):
         self.assertEqual(runs.build_round([]), 0)
@@ -401,29 +403,44 @@ class BuildRounds(unittest.TestCase):
         self.assertEqual(runs.build_round(trail), 1)
         self.assertEqual(runs.build_round(trail + [rec(91, "run_start", task="Next task")]), 0)
 
+    def test_code_review_rounds_never_use_up_the_human_send_backs(self):
+        gate = {"kind": "pr", "call_id": "c", "story": None, "pr": {"title": "t", "body": ""}}
+        self.assertEqual((runs.MAX_PR_SEND_BACKS, runs.MAX_PR_ROUNDS), (2, 3))
+        # Code Review sent the work back twice by itself: the human's first review is round 1.
+        first = runs.with_rounds(gate, build_trail(3))
+        self.assertEqual((first["round"], first["max_rounds"], first["can_send_back"]), (1, 3, True))
+
     def test_the_pr_gate_says_whether_it_can_still_be_sent_back(self):
         gate = {"kind": "pr", "call_id": "c", "story": None, "pr": {"title": "t", "body": ""}}
-        self.assertEqual(runs.with_rounds(gate, build_trail(2))["can_send_back"], True)
-        last = runs.with_rounds(gate, build_trail(3))
+        second = runs.with_rounds(gate, build_trail(2, (False, "Cover the empty list")))
+        self.assertEqual((second["round"], second["can_send_back"]), (2, True))
+        last = runs.with_rounds(gate, build_trail(3, (False, "Cover the empty list"), (False, "Name it")))
         self.assertEqual((last["round"], last["max_rounds"], last["can_send_back"]), (3, 3, False))
         self.assertTrue(runs.with_rounds(gate, [])["can_send_back"], "unknown round: allowed")
         self.assertTrue(runs.with_rounds({"kind": "story", "call_id": "s"}, build_trail(3))["can_send_back"])
         self.assertIsNone(runs.with_rounds(None, build_trail(3)))
         with self.assertRaises(ValueError) as caught:
             runs.answer_part(last, "send_back", "one more round please")
-        self.assertIn("No build round is left", str(caught.exception))
+        self.assertIn("No PR review round is left (3 of 3 used)", str(caught.exception))
         self.assertFalse(runs.answer_part(last, "reject")["functionResponse"]["response"]["confirmed"])
 
-    def test_a_send_back_in_the_last_round_is_a_stop_not_finished(self):
-        early = build_trail(2, (False, "Cover the empty list"))
-        self.assertEqual(runs.decisions(early)[-1]["verdict"], "sent_back")
-        last = build_trail(3, (False, "Cover the empty list"))
+    def test_a_rejection_without_a_reason_is_not_a_send_back(self):
+        gate = {"kind": "pr", "call_id": "c", "story": None, "pr": {"title": "t", "body": ""}}
+        self.assertEqual(runs.with_rounds(gate, build_trail(1, (False, "")))["round"], 1)
+
+    def test_a_send_back_past_the_limit_is_a_stop_not_finished(self):
+        two = build_trail(3, (False, "Cover the empty list"), (False, "Name it"))
+        self.assertEqual([d["verdict"] for d in runs.decisions(two)], ["sent_back", "sent_back"])
+        last = build_trail(5, (False, "Cover the empty list"), (False, "Name it"), (False, "Again"))
         self.assertEqual(runs.decisions(last)[-1],
-                         {"ts": last[-2]["ts"], "gate": "pr", "verdict": "rejected",
-                          "comment": "Cover the empty list"})
+                         {"ts": last[-2]["ts"], "gate": "pr", "verdict": "rejected", "comment": "Again"})
         self.assertEqual(runs.status(last), "stopped")
         self.assertEqual({s["key"]: s["state"] for s in runs.stages(last, "stopped")}["pr_gate"], "failed")
-        self.assertEqual([r["status"] for r in runs.timeline(last) if r["kind"] == "decision"], ["rejected"])
+        self.assertEqual([r["status"] for r in runs.timeline(last) if r["kind"] == "decision"],
+                         ["sent_back", "sent_back", "rejected"])
+
+    def test_the_build_loop_shows_its_full_size(self):
+        self.assertEqual(runs.MAX_BUILD_ROUNDS, 5)
 
 
 def story_rounds_trail(*answers) -> list[dict]:

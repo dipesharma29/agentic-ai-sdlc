@@ -402,6 +402,20 @@ def create_app(client: AdkClient | None = None, audit_dir: str | os.PathLike | N
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
 
+    @app.patch("/api/feedback/{decision_id}")
+    def feedback_lesson(decision_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
+        """Switch one decision on or off as a lesson for later runs: {"lesson": bool}."""
+        lesson = body.get("lesson") if isinstance(body, dict) else None
+        if not isinstance(lesson, bool):
+            raise HTTPException(422, "body must be {\"lesson\": true or false}")
+        if not feedback_view.set_lesson(console.feedback_db, decision_id, lesson):
+            raise HTTPException(404, "No such decision")
+        row = next((r for r in feedback_view.decisions(console.feedback_db, None, console.all_trails())
+                    if r["id"] == decision_id), None)
+        if row is None:
+            raise HTTPException(404, "No such decision")
+        return row
+
     @app.get("/api/usage")
     def usage() -> dict:
         return runs.usage_report(console.all_trails(), console.prices())

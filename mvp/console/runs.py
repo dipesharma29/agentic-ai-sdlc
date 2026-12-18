@@ -65,7 +65,12 @@ DETAIL_CHARS = 300
 GRAPH_DETAIL_CHARS = 600
 
 count = run_report._count  # an int token count, or 0 for a masked or missing one
-MAX_BUILD_ROUNDS = gate_logic.MAX_REVIEW_ROUNDS
+# The build loop's size, and the PR review's own rounds: a human's send-backs are counted
+# apart from Code Review's rounds (gate_logic), so the PR review shows "round 1 of 3" and
+# offers a send-back while one is left, however many rounds Code Review used.
+MAX_BUILD_ROUNDS = getattr(gate_logic, "MAX_BUILD_ROUNDS", gate_logic.MAX_REVIEW_ROUNDS)
+MAX_PR_SEND_BACKS = getattr(gate_logic, "MAX_PR_SEND_BACKS", 2)
+MAX_PR_ROUNDS = MAX_PR_SEND_BACKS + 1
 MAX_STORY_ROUNDS = gate_logic.MAX_STORY_ROUNDS
 MAX_DESIGN_ROUNDS = getattr(gate_logic, "MAX_DESIGN_ROUNDS", 2)
 _items = gate_logic._items
@@ -429,6 +434,15 @@ def _rounds(records: list[dict]):
         yield r, build, opens or turns, design
 
 
+def pr_round(records: list[dict]) -> int:
+    """The PR review round of the session's current task: 1 + the human's PR send-backs
+    so far. Code Review's own rounds do not count."""
+    current = _current_task(records)
+    outcomes = _decision_outcomes(current)
+    return 1 + sum(1 for r in current if r["event"] == "human_decision" and r.get("gate") == "pr"
+                   and outcomes[id(r)]["verdict"] == "sent_back")
+
+
 def _current_rounds(records: list[dict]) -> tuple[int, int, int]:
     """(build, story, design) rounds under way after the last record."""
     last = deque(_rounds(records), maxlen=1)
@@ -453,25 +467,27 @@ def design_round(records: list[dict]) -> int:
 
 
 def _cap(gate) -> int:
-    return {"story": MAX_STORY_ROUNDS, "architecture": MAX_DESIGN_ROUNDS}.get(gate, MAX_BUILD_ROUNDS)
+    return {"story": MAX_STORY_ROUNDS, "architecture": MAX_DESIGN_ROUNDS}.get(gate, MAX_PR_ROUNDS)
 
 
 def _decision_outcomes(records: list[dict]) -> dict[int, dict]:
     """The console's reading of each human_decision record, by id(record): {"verdict"}, plus
     "stories" (per-story outcomes) for an answer at the stories gate.
 
-    A send-back in the last round of its loop (build rounds for the PR gate, story rounds
-    for the story gate, design rounds for the architecture gate) has no round left, so the
-    dev team treats it as a rejection (gate_logic's *_send_back_outcome): "rejected" here.
+    A send-back in the last round of its gate (story rounds for the story gate, design
+    rounds for the architecture gate, the human's own PR send-backs for the PR gate) has no
+    round left, so the dev team treats it as a rejection (gate_logic's *_send_back_outcome):
+    "rejected" here.
     """
     out = {}
     shown: list[dict] = []  # the stories the stories gate showed last
     locked: dict[str, dict] = {}
     args: dict = {}
     multi = False  # the story gate of the current task is submit_stories
-    for r, build, story, design in _rounds(records):
+    pr_backs = 0  # the human's PR send-backs so far in the current task
+    for r, _build, story, design in _rounds(records):
         if _is_new_task(r):
-            shown, locked, multi = [], {}, False
+            shown, locked, multi, pr_backs = [], {}, False, 0
         if r["event"] == "tool_call" and r.get("tool") in ("submit_stories", "submit_story"):
             args = _args(r)
             multi = r.get("tool") == "submit_stories"
@@ -480,7 +496,8 @@ def _decision_outcomes(records: list[dict]) -> dict[int, dict]:
         if r["event"] != "human_decision":
             continue
         gate = r.get("gate")
-        rounds = {"story": story, "architecture": design}.get(gate, build)
+        # The PR gate's round is the human's: 1 + their send-backs so far.
+        rounds = {"story": story, "architecture": design}.get(gate, pr_backs + 1)
         if gate == "story" and multi:
             outcome = stories_outcome(r, shown, rounds_left(rounds or None, MAX_STORY_ROUNDS))
             for s, o in zip(shown, outcome["stories"], strict=True):
@@ -491,6 +508,8 @@ def _decision_outcomes(records: list[dict]) -> dict[int, dict]:
         v = verdict(r)
         if v == "sent_back" and not rounds_left(rounds or None, _cap(gate)):
             v = "rejected"
+        if v == "sent_back" and gate not in ("story", "architecture"):
+            pr_backs += 1
         out[id(r)] = {"verdict": v}
     return out
 
@@ -948,9 +967,10 @@ def with_rounds(gate: dict | None, records: list[dict]) -> dict | None:
     story gate "version", the story version waiting in the current task; for the PR gate
     "pr.tests" (pr_tests) and "pr.dropped" (dropped_stories).
 
-    The PR gate counts build rounds, the story gate story rounds, the architecture gate
-    design rounds. can_send_back is False in the last round: a send-back there has no round
-    to go to, so the console offers approve (or edit) and reject only. An unknown round (no
+    The PR gate counts the human's own rounds (pr_round: Code Review's rounds never use
+    them up), the story gate story rounds, the architecture gate design rounds.
+    can_send_back is False in the last round: a send-back there has no round to go to, so
+    the console offers approve (or edit) and reject only. An unknown round (no
     trail) is None and allows a send-back."""
     if not gate:
         return gate
@@ -963,7 +983,7 @@ def with_rounds(gate: dict | None, records: list[dict]) -> dict | None:
     elif kind == "architecture":
         rounds, cap = design or None, MAX_DESIGN_ROUNDS
     else:
-        rounds, cap = build or None, MAX_BUILD_ROUNDS
+        rounds, cap = pr_round(records), MAX_PR_ROUNDS
         if isinstance(gate.get("pr"), dict):
             extra["pr"] = {**gate["pr"], "tests": pr_tests(records),
                            "dropped": dropped_stories(records)}
@@ -1069,7 +1089,7 @@ def answer_part(gate: dict, action: str, comment: str = "", edited_story: str = 
                                            "edit and approve, or reject")
         if key == "architecture":
             raise _no_round(gate, "design", "so the design cannot be sent back: approve or reject")
-        raise _no_round(gate, "build", "so it cannot be sent back to Coding: approve or reject")
+        raise _no_round(gate, "PR review", "so it cannot be sent back to Coding: approve or reject")
     if key == "architecture":
         return _response(gate, action == "approve", {"comment": "" if action == "reject" else comment})
     if action == "edit" and not edited:

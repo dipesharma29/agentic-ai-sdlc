@@ -10,6 +10,7 @@ Run from the repository root::
 """
 
 import importlib.util
+import itertools
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,10 +63,12 @@ class PrOutcome(unittest.TestCase):
         for unknown in (None, "2", True):  # not counted: behave as before rounds were counted
             self.assertTrue(logic.rounds_left(unknown), unknown)
 
-    def test_a_send_back_in_the_last_round_stops_the_run_and_keeps_the_reason(self):
+    def test_a_send_back_past_the_human_limit_stops_the_run_and_keeps_the_reason(self):
+        self.assertEqual(logic.MAX_PR_SEND_BACKS, 2)
+        for used in (0, 1):  # send-backs the human already made
+            self.assertEqual(logic.pr_send_back_outcome(logic.CHANGES_REQUESTED, "Fix it", used),
+                             (logic.CHANGES_REQUESTED, "Fix it"))
         self.assertEqual(logic.pr_send_back_outcome(logic.CHANGES_REQUESTED, "Fix it", 2),
-                         (logic.CHANGES_REQUESTED, "Fix it"))
-        self.assertEqual(logic.pr_send_back_outcome(logic.CHANGES_REQUESTED, "Fix it", 3),
                          (logic.REJECTED, "Fix it"))
         self.assertEqual(logic.pr_send_back_outcome(logic.CHANGES_REQUESTED, "Fix it", None),
                          (logic.CHANGES_REQUESTED, "Fix it"))
@@ -73,6 +76,47 @@ class PrOutcome(unittest.TestCase):
         self.assertEqual(logic.pr_state_updates(logic.REJECTED, "Fix it"), {})
         for verdict in (logic.APPROVED, logic.REJECTED):
             self.assertEqual(logic.pr_send_back_outcome(verdict, "", 3), (verdict, ""))
+
+
+class BuildRoundKinds(unittest.TestCase):
+    """Code Review's rounds and the human's send-back rounds are counted apart."""
+
+    def test_the_loop_is_the_sum_of_both_limits(self):
+        self.assertEqual((logic.MAX_REVIEW_ROUNDS, logic.MAX_PR_SEND_BACKS, logic.MAX_BUILD_ROUNDS),
+                         (3, 2, 5))
+        for key in (logic.REVIEW_ROUNDS, logic.PR_SEND_BACKS):
+            self.assertIn(key, logic.RUN_KEYS)
+
+    def test_a_round_without_a_send_back_is_a_code_review_round(self):
+        updates, allowed = logic.next_build_round({})
+        self.assertTrue(allowed)
+        self.assertEqual(updates, {logic.BUILD_ROUND: 1, logic.REVIEW_ROUNDS: 1})
+
+    def test_a_round_after_a_human_send_back_is_the_humans(self):
+        state = {logic.BUILD_ROUND: 3, logic.REVIEW_ROUNDS: 3, logic.PR_SENT_BACK: True}
+        updates, allowed = logic.next_build_round(state)
+        self.assertTrue(allowed, "Code Review used its 3 rounds; the human's round still runs")
+        self.assertEqual(updates, {logic.BUILD_ROUND: 4, logic.PR_SENT_BACK: None})
+
+    def test_one_code_review_round_too_many_stops_the_run(self):
+        updates, allowed = logic.next_build_round({logic.BUILD_ROUND: 3, logic.REVIEW_ROUNDS: 3})
+        self.assertFalse(allowed)
+        self.assertEqual(updates, {"run_blocked": logic.REVIEW_ROUNDS_USED})
+
+    def test_every_allowed_sequence_fits_in_the_loop(self):
+        # 3 Code Review rounds and 2 human rounds, in any order, never need a 6th iteration.
+        for order in set(itertools.permutations("RRRHH")):
+            if order[0] == "H":
+                continue  # the first round never follows a human send-back
+            state, rounds = {}, 0
+            for kind in order:
+                if kind == "H":
+                    state[logic.PR_SENT_BACK] = True
+                updates, allowed = logic.next_build_round(state)
+                self.assertTrue(allowed, order)
+                state.update(updates)
+                rounds += 1
+            self.assertLessEqual(rounds, logic.MAX_BUILD_ROUNDS)
 
 
 class StoryRounds(unittest.TestCase):

@@ -56,11 +56,14 @@ from .search_tools import semantic_search
 TEAM_MODEL = os.getenv("TEAM_MODEL", "gemini-3.5-flash-lite")
 REVIEW_MODEL = os.getenv("REVIEW_MODEL", "gemini-3.5-flash")
 # Build rounds: a review's request for changes, or a human sending the PR back with a
-# reason, starts another. 3 so that a PR sent back in round 2 still gets a round. A PR sent
-# back in the last round has none left: record_pr_decision treats it as a rejection (the run
-# stops), and the console offers no send-back there. The number lives in gate_logic so the
-# console (standard library only) reads the same one.
+# reason, starts another. The two are limited apart, in code (gate_logic): Code Review
+# gets MAX_REVIEW_ROUNDS rounds, and a human MAX_PR_SEND_BACKS send-backs that Code Review
+# can never use up. The loop's max_iterations is their sum (MAX_BUILD_ROUNDS). A send-back
+# past the human's limit is a rejection (record_pr_decision), and the console offers no
+# send-back then. The numbers live in gate_logic so the console reads the same ones.
 MAX_REVIEW_ROUNDS = gate_logic.MAX_REVIEW_ROUNDS
+MAX_PR_SEND_BACKS = gate_logic.MAX_PR_SEND_BACKS
+MAX_BUILD_ROUNDS = gate_logic.MAX_BUILD_ROUNDS
 # Story and design rounds count gate openings (gate_logic). A send-back in the last round
 # has none left, and the console offers no send-back there.
 MAX_STORY_ROUNDS = gate_logic.MAX_STORY_ROUNDS
@@ -213,7 +216,7 @@ with warnings.catch_warnings():
     )
     build_and_verify = LoopAgent(
         name="build_and_verify",
-        max_iterations=MAX_REVIEW_ROUNDS,
+        max_iterations=MAX_BUILD_ROUNDS,
         sub_agents=[developer, tester, reviewer],
     )
     root_agent = SequentialAgent(
