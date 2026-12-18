@@ -5,6 +5,7 @@ Each agent sees the shared task state through ADK's template variables:
 {lessons?} (past human decisions on this repo), {architecture?} (the Architecture
 agent's assessment), {story_feedback?} (a human's comments on stories sent back),
 {approved_story?} (every story a human approved at the story review, numbered S1, S2...),
+{build_scope?} (written by code: the story ids to build, and the dropped stories to leave out),
 {design_feedback?} (a human's comment on a design sent back), {approved_design?} (the
 design summary a human approved) and {pr_feedback?} (a human's reason for sending the pull
 request back).
@@ -98,6 +99,10 @@ architecture, document it if it does, and submit your design for a human to revi
 The user stories a human approved:
 {approved_story?}
 
+What to build, written by the system from the story review. It outranks the plan and the
+analysis: build only the stories it names, and nothing it lists as not to build:
+{build_scope?}
+
 The analysis:
 {analysis}
 
@@ -145,6 +150,10 @@ The user stories a human approved. They are the requirement of record; where the
 differ from the plan, the stories win:
 {approved_story?}
 
+What to build, written by the system from the story review. It outranks the plan and the
+analysis: build only the stories it names, and nothing it lists as not to build:
+{build_scope?}
+
 The analysis:
 {analysis}
 
@@ -191,6 +200,10 @@ The user stories a human approved. They are the requirement of record; where the
 differ from the plan, the stories win:
 {approved_story?}
 
+What to build, written by the system from the story review. It outranks the plan and the
+analysis: build only the stories it names, and nothing it lists as not to build:
+{build_scope?}
+
 The Architecture agent's assessment. Respect its GUIDANCE:
 {architecture?}
 
@@ -228,6 +241,10 @@ The user stories a human approved. They are the requirement of record; where the
 differ from the plan, the stories win:
 {approved_story?}
 
+What to build, written by the system from the story review. It outranks the plan and the
+analysis: build only the stories it names, and nothing it lists as not to build:
+{build_scope?}
+
 The analysis:
 {analysis}
 
@@ -248,7 +265,8 @@ change now addresses it fully:
 1. Call show_changes and read the whole diff. Read any file you need for context.
 2. Check, in this order:
    SCOPE: every change serves an approved story; every acceptance criterion of every
-   story is met and has a test; nothing out of scope was touched. A new docs/stories/*.md
+   story is met and has a test; nothing out of scope was touched; nothing serves a story
+   listed as not to build. A new docs/stories/*.md
    file holds the approved stories, written by the system, not by an agent: it is expected
    in the diff and is never out of scope.
    HUMAN FEEDBACK: if a human sent the pull request back, the reason is addressed.

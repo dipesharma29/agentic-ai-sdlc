@@ -665,6 +665,18 @@ def pr_tests(records: list[dict]) -> dict:
     return {"latest": latest, "fresh": fresh, "new_test_files": created}
 
 
+def dropped_stories(records: list[dict]) -> list[dict]:
+    """Every story a human dropped at the story review in the current task, as
+    [{id, title}], each id once, in the order dropped (a send-back in the last round is a
+    drop). The PR review shows them so the reviewer can check they are not in the change."""
+    out: dict[str, dict] = {}
+    for v in stories(_current_task(records)):
+        for s in v["stories"]:
+            if s.get("verdict") == "dropped" and s["id"] not in out:
+                out[s["id"]] = {"id": s["id"], "title": str(s.get("title") or "")}
+    return list(out.values())
+
+
 def tests_summary(runs: list[dict]) -> dict | None:
     """The latest run_tests counts as {passed, failed, total}, or None if none reported them."""
     for t in reversed(runs):
@@ -934,7 +946,7 @@ def gate_from_trail(records: list[dict]) -> dict | None:
 def with_rounds(gate: dict | None, records: list[dict]) -> dict | None:
     """The gate with what the trail adds: "round", "max_rounds" and "can_send_back"; for the
     story gate "version", the story version waiting in the current task; for the PR gate
-    "pr.tests" (pr_tests).
+    "pr.tests" (pr_tests) and "pr.dropped" (dropped_stories).
 
     The PR gate counts build rounds, the story gate story rounds, the architecture gate
     design rounds. can_send_back is False in the last round: a send-back there has no round
@@ -953,7 +965,8 @@ def with_rounds(gate: dict | None, records: list[dict]) -> dict | None:
     else:
         rounds, cap = build or None, MAX_BUILD_ROUNDS
         if isinstance(gate.get("pr"), dict):
-            extra["pr"] = {**gate["pr"], "tests": pr_tests(records)}
+            extra["pr"] = {**gate["pr"], "tests": pr_tests(records),
+                           "dropped": dropped_stories(records)}
     return {**gate, "round": rounds, "max_rounds": cap, "can_send_back": rounds_left(rounds, cap), **extra}
 
 

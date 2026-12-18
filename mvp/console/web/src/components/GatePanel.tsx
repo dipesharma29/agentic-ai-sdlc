@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type KeyboardEvent } from "react";
-import { ApiError, api, type Changes, type Gate, type GateAction, type GateAnswer, type PrTests } from "../api";
+import { ApiError, api, type Changes, type Gate, type GateAction, type GateAnswer, type PrTests, type DroppedStory } from "../api";
 import {
   ACTION_LABELS,
   GATE_TITLE,
@@ -408,17 +408,38 @@ function PrBlock({ gate, changes }: { gate: Gate; changes: Changes | null }) {
               </span>
             </p>
           ) : null}
+          <DroppedBlock dropped={gate.pr?.dropped} />
           {gate.pr?.tests !== undefined ? <TestsBlock tests={gate.pr.tests ?? null} /> : null}
           {/* files open when there are 3 or fewer (DESIGN.md, Diff view); the buttons sit beside, not below */}
           <DiffView diff={changes.diff} newFiles={changes.new_files} truncated={changes.truncated} />
         </div>
       ) : (
         <>
+          <DroppedBlock dropped={gate.pr?.dropped} />
           {gate.pr?.tests !== undefined ? <TestsBlock tests={gate.pr.tests ?? null} /> : null}
           <p className="note">No change summary was recorded for this run.</p>
         </>
       )}
     </div>
+  );
+}
+
+/** Stories dropped at the story review, beside the change, so the reviewer can check none
+ * of them was built (REVIEW_GATES_SPEC "PR review panel"). Nothing when none was dropped. */
+export function DroppedBlock({ dropped }: { dropped?: DroppedStory[] }) {
+  if (!dropped || dropped.length === 0) return null;
+  return (
+    <section className="pr-tests pr-dropped" aria-label="Dropped stories">
+      <h3>Dropped at the story review</h3>
+      <p className="note">These should not be in this change.</p>
+      <ul className="file-list">
+        {dropped.map((d) => (
+          <li key={d.id}>
+            <span className="mono">{d.id}</span> {d.title || "Untitled"}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

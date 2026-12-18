@@ -419,5 +419,82 @@ class TurnLimits(unittest.TestCase):
         self.assertTrue(7 < logic.MAX_TEST_RUNS_PER_TURN < 40)
 
 
+class DroppedStoryScope(unittest.TestCase):
+    """A dropped story is kept out of what the builders read: the build scope names it, the
+    analysis loses the lines about it only, and the PR body lists it as not built."""
+
+    def setUp(self):
+        self.by_id = {"S2": story("S2", title="Unknown pet",
+                                  acceptance_criteria=["A clear not-found message"])}
+
+    def test_keys_belong_to_one_run(self):
+        for key in (logic.DROPPED_STORIES, logic.BUILD_SCOPE):
+            self.assertIn(key, logic.RUN_KEYS)
+
+    def test_add_dropped_keeps_title_and_criterion_once_in_order(self):
+        first = logic.add_dropped(None, ["S2"], self.by_id)
+        self.assertEqual(first, [{"id": "S2", "title": "Unknown pet",
+                                  "acceptance_criteria": ["A clear not-found message"]}])
+        again = logic.add_dropped(first, ["S3", "S2"], {})
+        self.assertEqual([d["id"] for d in again], ["S2", "S3"])
+        self.assertEqual(again[1], {"id": "S3", "title": "", "acceptance_criteria": []})
+        self.assertEqual(again[0]["title"], "Unknown pet", "an earlier entry is not replaced")
+
+    def test_add_dropped_does_not_change_its_input(self):
+        first = logic.add_dropped(None, ["S2"], self.by_id)
+        logic.add_dropped(first, ["S3"], {})
+        self.assertEqual(len(first), 1)
+
+    def test_scope_names_the_stories_to_build_and_to_leave_out(self):
+        scope = logic.format_build_scope([story("S1"), story("S3")],
+                                         logic.add_dropped(None, ["S2"], self.by_id))
+        self.assertTrue(scope.startswith("BUILD ONLY: S1, S3."))
+        self.assertIn("NOT TO BUILD", scope)
+        self.assertIn("- S2: Unknown pet (its criterion: A clear not-found message)", scope)
+
+    def test_scope_with_nothing_dropped_says_so(self):
+        scope = logic.format_build_scope([story("S1")], [])
+        self.assertIn("BUILD ONLY: S1.", scope)
+        self.assertIn("NOT TO BUILD: nothing was dropped.", scope)
+
+    def test_scope_never_has_curly_braces(self):
+        # The scope is read through ADK's template; braces in a story must not matter here,
+        # because state values are inserted as they are, but the scope itself adds none.
+        scope = logic.format_build_scope([story("S1")], [])
+        self.assertNotIn("{", scope)
+
+    def test_only_lines_about_dropped_stories_alone_are_taken_out(self):
+        analysis = ("BASELINE: 25 passed\n"
+                    "PROPOSED CHANGES:\n"
+                    "app/pets.py: list upcoming visits (S1)\n"
+                    "app/pets.py: not-found message for an unknown pet (S2)\n"
+                    "app/schemas.py: shared response model (S1, S2)\n"
+                    "RISKS: s2 could change the error format\n"
+                    "STORIES: approved S1; dropped S2")
+        text, removed = logic.without_dropped_lines(analysis, ["S2"], ["S1"])
+        self.assertEqual(removed, 2)
+        self.assertNotIn("not-found", text)
+        self.assertNotIn("error format", text, "the id is matched in any case")
+        for kept in ("app/schemas.py: shared response model (S1, S2)",
+                     "STORIES: approved S1; dropped S2"):
+            self.assertIn(kept, text, "a line that also names a kept story stays")
+        self.assertIn("BASELINE: 25 passed", text)
+
+    def test_a_longer_id_is_not_taken_for_a_shorter_one(self):
+        text, removed = logic.without_dropped_lines("S12 only\nS1 only", ["S1"], ["S12"])
+        self.assertEqual((text, removed), ("S12 only", 1))
+
+    def test_nothing_dropped_leaves_the_analysis_as_it_is(self):
+        self.assertEqual(logic.without_dropped_lines("S2 here", [], ["S1"]), ("S2 here", 0))
+        self.assertEqual(logic.without_dropped_lines(None, ["S2"], ["S1"]), ("", 0))
+
+    def test_pr_section_lists_the_dropped_stories(self):
+        self.assertEqual(logic.format_dropped_section([]), "")
+        self.assertEqual(logic.format_dropped_section(None), "")
+        section = logic.format_dropped_section(logic.add_dropped(None, ["S2"], self.by_id))
+        self.assertTrue(section.startswith("## Not built\n"))
+        self.assertIn("- S2: Unknown pet", section)
+
+
 if __name__ == "__main__":
     unittest.main()

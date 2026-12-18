@@ -368,6 +368,8 @@ def submit_stories(feature_summary: str, stories: list[Story], tool_context: Too
     state[logic.STORY_IDS_LOCKED] = [s["id"] for s in out["approved"]]
     state[logic.STORY_IDS_DROPPED] = sorted(
         {*(state.get(logic.STORY_IDS_DROPPED) or []), *out["dropped"]})
+    state[logic.DROPPED_STORIES] = logic.add_dropped(state.get(logic.DROPPED_STORIES),
+                                                     out["dropped"], by_id)
     result = {"status": verdict, "comment": out["comment"],
               "approved": [s["id"] for s in out["approved"]], "sent_back": out["sent_back"],
               "dropped": out["dropped"], "decisions": out["decisions"],
@@ -448,11 +450,25 @@ def _write_story_file(text: str, session_id: str) -> dict:
 def end_story_loop(callback_context: CallbackContext) -> None:
     """after_agent_callback for Code Analysis: end the story loop unless the human asked
     for a revision. Like end_loop_if_approved, it acts after the agent's turn, because the
-    turn pauses for a human in the middle."""
-    if callback_context.state.get(logic.STORY_VERDICT) != logic.CHANGES_REQUESTED:
+    turn pauses for a human in the middle.
+
+    When the stories were approved it also writes the build scope, and takes out of the
+    analysis every line about a dropped story only: the analysis is the agent's reply,
+    which the builders read, and a model can keep a story the human dropped in it."""
+    state = callback_context.state
+    if state.get(logic.STORY_VERDICT) == logic.APPROVED:
+        approved = state.get(logic.APPROVED_STORIES) or []
+        dropped = state.get(logic.DROPPED_STORIES) or []
+        state[logic.BUILD_SCOPE] = logic.format_build_scope(approved, dropped)
+        analysis, removed = logic.without_dropped_lines(
+            state.get("analysis"), [d["id"] for d in dropped], [s["id"] for s in approved])
+        if removed:
+            state["analysis"] = analysis
+            log.info("Took %d line(s) about dropped stories out of the analysis.", removed)
+    if state.get(logic.STORY_VERDICT) != logic.CHANGES_REQUESTED:
         callback_context.actions.escalate = True
         # ADK only emits the callback's event (and so the escalation) when state changed.
-        callback_context.state["story_loop_done"] = True
+        state["story_loop_done"] = True
 
 
 # ---------- gate 2: the design ----------

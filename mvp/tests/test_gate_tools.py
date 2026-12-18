@@ -241,6 +241,14 @@ class SubmitStories(GateToolsTest):
         self.assertEqual([s["id"] for s in ctx2.asked[0]["payload"]["stories"]], ["S1", "S2"])
         self.assertEqual(result["dropped_ignored"], ["S3"])
 
+    def test_a_dropped_story_is_kept_with_its_title_and_criterion(self):
+        L = self.logic
+        _, ctx = self.answer([story("S1"), story("S2", title="Unknown pet")],
+                             [{"id": "S2", "decision": "drop"}])
+        self.assertEqual(ctx.state[L.DROPPED_STORIES],
+                         [{"id": "S2", "title": "Unknown pet",
+                           "acceptance_criteria": PLAIN["acceptance_criteria"]}])
+
     def test_a_set_with_nothing_to_decide_is_refused(self):
         L = self.logic
         _, ctx = self.answer([story("S1"), story("S2")], [
@@ -458,6 +466,50 @@ class DesignLoopCallbacks(GateToolsTest):
         self.assertIsNone(self.gates.require_approved(ok))
 
 
+class StoryLoopScope(GateToolsTest):
+    """end_story_loop: once the stories are approved, code writes the build scope and takes
+    the lines about dropped stories out of the analysis the builders read."""
+
+    ANALYSIS = ("PROPOSED CHANGES:\n"
+                "app/pets.py: upcoming visits (S1)\n"
+                "app/pets.py: not-found message (S2)\n"
+                "STORIES: approved S1")
+
+    def state(self, verdict, dropped=True):
+        L = self.logic
+        return {L.STORY_VERDICT: verdict,
+                L.APPROVED_STORIES: L.normalize_stories([story("S1")]),
+                L.DROPPED_STORIES: [{"id": "S2", "title": "Unknown pet",
+                                     "acceptance_criteria": []}] if dropped else [],
+                "analysis": self.ANALYSIS}
+
+    def test_approved_with_a_drop_writes_the_scope_and_trims_the_analysis(self):
+        L = self.logic
+        ctx = callback_context(self.state(L.APPROVED))
+        self.gates.end_story_loop(ctx)
+        self.assertTrue(ctx.actions.escalate)
+        self.assertIn("BUILD ONLY: S1.", ctx.state[L.BUILD_SCOPE])
+        self.assertIn("- S2: Unknown pet", ctx.state[L.BUILD_SCOPE])
+        self.assertNotIn("not-found", ctx.state["analysis"])
+        self.assertIn("upcoming visits (S1)", ctx.state["analysis"])
+
+    def test_approved_with_nothing_dropped_leaves_the_analysis_alone(self):
+        L = self.logic
+        ctx = callback_context(self.state(L.APPROVED, dropped=False))
+        self.gates.end_story_loop(ctx)
+        self.assertEqual(ctx.state["analysis"], self.ANALYSIS)
+        self.assertIn("nothing was dropped", ctx.state[L.BUILD_SCOPE])
+
+    def test_a_send_back_or_a_rejection_writes_no_scope(self):
+        L = self.logic
+        for verdict in (L.CHANGES_REQUESTED, L.REJECTED):
+            with self.subTest(verdict=verdict):
+                ctx = callback_context(self.state(verdict))
+                self.gates.end_story_loop(ctx)
+                self.assertNotIn(L.BUILD_SCOPE, ctx.state)
+                self.assertEqual(ctx.state["analysis"], self.ANALYSIS)
+
+
 class TestsInThePr(GateToolsTest):
 
     def test_the_last_run_tests_result_is_kept(self):
@@ -485,6 +537,27 @@ class TestsInThePr(GateToolsTest):
         self.assertEqual(title, "Visits")
         self.assertTrue(body.startswith("## Task\nVisits\n\n## Test results\n"))
         self.assertIn("- Tests: 2 total, 2 passed, 0 failed, 0 skipped", body)
+
+    def test_the_pr_body_lists_dropped_stories_before_the_test_results(self):
+        rt = importlib.import_module("dev_team.review_tools")
+        L = self.logic
+        last = {"status": "passed", "exit_code": 0,
+                "tests": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "failures": []}}
+        dropped = [{"id": "S2", "title": "Unknown pet", "acceptance_criteria": []}]
+        ctx = FakeToolContext({L.LAST_TESTS: last, L.DROPPED_STORIES: dropped})
+        with mock.patch.object(rt.tools, "commit_and_open_pr", return_value={"status": "success"}) as c:
+            rt.commit_and_open_pr("Visits", "## Task\nVisits", tool_context=ctx)
+        _, body = c.call_args.args
+        self.assertTrue(body.startswith("## Task\nVisits\n\n## Not built\n"))
+        self.assertIn("- S2: Unknown pet", body)
+        self.assertLess(body.index("## Not built"), body.index("## Test results"))
+
+    def test_the_pr_body_has_no_not_built_section_when_nothing_was_dropped(self):
+        rt = importlib.import_module("dev_team.review_tools")
+        ctx = FakeToolContext({self.logic.LAST_TESTS: {"status": "passed"}})
+        with mock.patch.object(rt.tools, "commit_and_open_pr", return_value={"status": "success"}) as c:
+            rt.commit_and_open_pr("Visits", "## Task", tool_context=ctx)
+        self.assertNotIn("Not built", c.call_args.args[1])
 
     def test_the_wrapper_declares_the_same_arguments(self):
         rt = importlib.import_module("dev_team.review_tools")
@@ -637,6 +710,12 @@ class TeamWiring(unittest.TestCase):
     def test_the_review_still_needs_its_own_approval_before_a_pr(self):
         self.assertIn(self.review_tools.require_review_approval,
                       self.as_list(self.agent.reviewer.before_tool_callback))
+
+    def test_every_agent_after_the_story_review_reads_the_build_scope(self):
+        a = self.agent
+        for agent in (a.architect, a.developer, a.tester, a.reviewer):
+            with self.subTest(agent=agent.name):
+                self.assertIn("{build_scope?}", agent.instruction)
 
     def test_coding_can_fix_a_test_file_it_created(self):
         names = [getattr(t, "__name__", getattr(t, "name", "")) for t in self.agent.developer.tools]

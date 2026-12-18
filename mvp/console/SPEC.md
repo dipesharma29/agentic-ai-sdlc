@@ -14,7 +14,8 @@ Built for the Saturday 12 December 2026 demo; it must work end to end on that da
   that later agents ran past with no answer is `skipped` (older runs had no design review).
 - Status `waiting_design` for an open architecture review.
 - The gate object has `story` (with `feature_summary`, `stories`, `plain_language_warnings`),
-  `architecture` and `pr` (with `tests`: `latest`, `fresh`, `new_test_files`), plus `tool`.
+  `architecture` and `pr` (with `tests`: `latest`, `fresh`, `new_test_files`; and
+  `dropped`: `[{id, title}]`, the stories dropped at the story review), plus `tool`.
 - Story and design rounds count gate openings (pending results). An older
   `submit_story` trail keeps its old count (Code Analysis turns).
 - Answers: `POST /api/runs/{id}/answer` (`/gate` still works) with `action`

@@ -114,11 +114,18 @@ export interface PrTests {
   new_test_files: string[];
 }
 
+export interface DroppedStory {
+  id: string;
+  title: string;
+}
+
 export interface PrBody {
   title: string;
   body: string;
   /** Absent on an older backend. */
   tests?: PrTests | null;
+  /** Stories a human dropped at the story review; absent on an older backend. */
+  dropped?: DroppedStory[];
 }
 
 export interface Gate {
