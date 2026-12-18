@@ -190,7 +190,7 @@ describe("GatePanel", () => {
   });
 
   it("shows a 422 detail from the server in the error line", async () => {
-    const detail = "No build round is left (3 of 3 used), so it cannot be sent back to Coding: approve or reject";
+    const detail = "No PR review round is left (3 of 3 used), so it cannot be sent back to Coding: approve or reject";
     const submit = vi.fn(async () => {
       throw new ApiError(422, detail);
     });

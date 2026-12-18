@@ -65,6 +65,25 @@ class FeedbackView(unittest.TestCase):
         self.assertEqual(feedback_view.decisions(missing), [])
         self.assertFalse(missing.parent.exists())
 
+    def test_each_row_says_whether_later_runs_read_it(self):
+        rows = {r["run_id"]: r for r in feedback_view.decisions(self.db)}
+        self.assertEqual({k: (r["lesson"], r["used_as_lesson"]) for k, r in rows.items()},
+                         {"e-1": (True, False), "e-2": (True, True), "e-3": (True, True)})
+
+    def test_set_lesson_switches_one_row(self):
+        row = next(r for r in feedback_view.decisions(self.db) if r["run_id"] == "e-3")
+        self.assertTrue(feedback_view.set_lesson(self.db, row["id"], False))
+        again = next(r for r in feedback_view.decisions(self.db) if r["run_id"] == "e-3")
+        self.assertEqual((again["lesson"], again["used_as_lesson"]), (False, False))
+        self.assertFalse(feedback_view.set_lesson(self.db, "no-such-id", False))
+        with self.assertRaises(ValueError):
+            feedback_view.set_lesson(self.db, row["id"], 1)
+
+    def test_set_lesson_never_creates_a_missing_database(self):
+        missing = self.db.parent / "nope" / "feedback.db"
+        self.assertFalse(feedback_view.set_lesson(missing, "x", False))
+        self.assertFalse(missing.parent.exists())
+
     def test_the_path_comes_from_the_environment(self):
         with mock.patch.dict(os.environ, {"FEEDBACK_DB": str(self.db)}):
             self.assertEqual(feedback_view.db_path(), self.db)

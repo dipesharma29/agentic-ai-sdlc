@@ -450,6 +450,7 @@ export const feedback: FeedbackDecision[] = [
     agent_models: {},
     commit: null,
     created_at: "2026-12-11T09:32:00Z",
+    lesson: true, used_as_lesson: true,
   },
   {
     id: 3,
@@ -464,6 +465,7 @@ export const feedback: FeedbackDecision[] = [
     agent_models: {},
     commit: null,
     created_at: "2026-12-11T08:06:00Z",
+    lesson: true, used_as_lesson: false,
   },
   {
     id: 4,
@@ -478,6 +480,7 @@ export const feedback: FeedbackDecision[] = [
     agent_models: {},
     commit: null,
     created_at: "2026-12-11T08:02:00Z",
+    lesson: false, used_as_lesson: false,
   },
   {
     id: 2,
@@ -492,6 +495,7 @@ export const feedback: FeedbackDecision[] = [
     agent_models: {},
     commit: null,
     created_at: "2026-12-10T09:32:00Z",
+    lesson: true, used_as_lesson: true,
   },
 ];
 

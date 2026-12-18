@@ -8,7 +8,8 @@ What is proven here, with the dev team's own Coding, Testing and Code Review age
 - the resumed run does not replay the paused round and does not end the loop;
 - in the turn the human answered, the reviewer cannot approve again;
 - a rejection with no comment stops the run, as before;
-- the loop is capped at MAX_REVIEW_ROUNDS rounds.
+- the human gets MAX_PR_SEND_BACKS send-backs, and Code Review's own requests for changes
+  never use them up; Code Review gets MAX_REVIEW_ROUNDS rounds, then the run stops.
 
 The decisions themselves are tested without ADK in test_gate_logic.py. This file needs
 google-adk and skips cleanly without it (CI installs nothing); it runs in the Docker
@@ -66,6 +67,7 @@ class PrSendBackThroughTheLoop(unittest.TestCase):
             model: str = "scripted"
             role: str = ""
             instructions: list = []
+            rejects: int = 0  # new review turns that request changes before approving
 
             async def generate_content_async(self, llm_request, stream=False):
                 self.instructions.append(str(llm_request.config.system_instruction or ""))
@@ -83,8 +85,13 @@ class PrSendBackThroughTheLoop(unittest.TestCase):
                 def call(name, args):
                     return types.Part(function_call=types.FunctionCall(name=name, args=args))
 
-                if response is None:  # a new review turn: approve
+                if response is None:  # a new review turn: request changes, or approve
+                    if self.rejects > 0:
+                        self.rejects -= 1
+                        return call("request_changes", {"reasons": ["Name the helper."]})
                     return call("approve_changes", {"summary": "Looks right."})
+                if response.name == "request_changes":
+                    return types.Part(text="Changes requested.")
                 result = response.response or {}
                 if response.name == "approve_changes":
                     if result.get("status") == "approved":
@@ -128,7 +135,7 @@ class PrSendBackThroughTheLoop(unittest.TestCase):
                 a.reviewer.clone({"model": self.models["reviewer"], "tools": reviewer_tools})]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
-            loop = LoopAgent(name="build_and_verify", max_iterations=a.MAX_REVIEW_ROUNDS,
+            loop = LoopAgent(name="build_and_verify", max_iterations=a.MAX_BUILD_ROUNDS,
                                   sub_agents=subs)
             root = SequentialAgent(name="dev_team", sub_agents=[loop])
         app = App(name="sendback_test", root_agent=root,
@@ -221,27 +228,61 @@ class PrSendBackThroughTheLoop(unittest.TestCase):
         self.assertEqual(state[self.logic.REVIEW_VERDICT], self.logic.APPROVED)
         self.assertIsNone(state.get(self.logic.PR_FEEDBACK))
 
-    def test_send_backs_stop_at_the_round_cap(self):
-        asyncio.run(self._send_backs_stop_at_the_round_cap())
+    def test_send_backs_stop_at_the_human_limit(self):
+        asyncio.run(self._send_backs_stop_at_the_human_limit())
 
-    async def _send_backs_stop_at_the_round_cap(self):
+    async def _send_backs_stop_at_the_human_limit(self):
+        self.assertEqual((self.agent.MAX_PR_SEND_BACKS, self.agent.MAX_BUILD_ROUNDS), (2, 5))
         gate = self._pending_gate(await self._start())
         events = []
-        for round_no in range(1, self.agent.MAX_REVIEW_ROUNDS + 1):
-            self.assertIsNotNone(gate, f"round {round_no} should reach the PR gate")
-            self.assertEqual((await self._state())[self.logic.BUILD_ROUND], round_no)
-            events = await self._answer(gate, False, f"{COMMENT} ({round_no})")
+        for answer_no in range(1, self.agent.MAX_PR_SEND_BACKS + 2):
+            self.assertIsNotNone(gate, f"review {answer_no} should reach the PR gate")
+            self.assertEqual((await self._state())[self.logic.BUILD_ROUND], answer_no)
+            events = await self._answer(gate, False, f"{COMMENT} ({answer_no})")
             gate = self._pending_gate(events)
-        self.assertIsNone(gate, "no round after the last one")
-        self.assertEqual(self._calls("developer"), self.agent.MAX_REVIEW_ROUNDS)
-        self.assertEqual(self.agent.MAX_REVIEW_ROUNDS, 3)
-        # The last send-back has no round to go to: it is recorded, and told, as a stop.
+        self.assertIsNone(gate, "no round after the human's last send-back")
+        self.assertEqual(self._calls("developer"), 3)
+        self.assertEqual((await self._state())[self.logic.PR_SEND_BACKS], 2)
+        # The third send-back has no round to go to: it is recorded, and told, as a stop.
         self.assertEqual([d[1] for d in self.recorded], ["changes_requested"] * 2 + ["rejected"])
         self.assertEqual(self.recorded[-1][2], f"{COMMENT} (3)")
         told = [r.response for e in events for r in e.get_function_responses()
                 if r.name == "commit_and_open_pr"]
         self.assertEqual(told[-1]["status"], self.logic.REJECTED)
-        self.assertIn("last build round", told[-1]["message"])
+        self.assertIn("no send-back was left (2 of 2 used)", told[-1]["message"])
+        self.assertEqual(self.commits, [])
+
+    def test_code_review_rounds_never_use_up_the_humans_send_backs(self):
+        asyncio.run(self._code_review_rounds_never_use_up_the_humans_send_backs())
+
+    async def _code_review_rounds_never_use_up_the_humans_send_backs(self):
+        self.models["reviewer"].rejects = 2  # Code Review sends the work back twice by itself
+        gate = self._pending_gate(await self._start())
+        self.assertIsNotNone(gate, "round 3 reaches the PR gate")
+        state = await self._state()
+        self.assertEqual((state[self.logic.BUILD_ROUND], state[self.logic.REVIEW_ROUNDS]), (3, 3))
+        # The human's first review: both send-backs are still there.
+        for n in (1, 2):
+            events = await self._answer(gate, False, f"{COMMENT} ({n})")
+            gate = self._pending_gate(events)
+            self.assertIsNotNone(gate, f"send-back {n} gets its own round")
+        state = await self._state()
+        self.assertEqual((state[self.logic.BUILD_ROUND], state[self.logic.REVIEW_ROUNDS],
+                          state[self.logic.PR_SEND_BACKS]), (5, 3, 2))
+        self.assertEqual(self._calls("developer"), 5)
+        await self._answer(gate, True)
+        self.assertEqual(self.commits, ["Paging"])
+
+    def test_code_review_alone_stops_after_its_rounds(self):
+        asyncio.run(self._code_review_alone_stops_after_its_rounds())
+
+    async def _code_review_alone_stops_after_its_rounds(self):
+        self.models["reviewer"].rejects = 3  # never approves within its rounds
+        events = await self._start()
+        self.assertIsNone(self._pending_gate(events), "no PR gate without an approval")
+        self.assertEqual(self._calls("developer"), self.agent.MAX_REVIEW_ROUNDS)
+        state = await self._state()
+        self.assertEqual(state["run_blocked"], self.logic.REVIEW_ROUNDS_USED)
         self.assertEqual(self.commits, [])
 
 

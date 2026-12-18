@@ -138,6 +138,25 @@ class Api(unittest.TestCase):
         for key in ("stages", "timeline", "tests", "usage", "stories", "decisions", "changes"):
             self.assertIn(key, detail)
 
+    def test_a_decision_can_be_switched_off_as_a_lesson_and_back(self):
+        row = next(r for r in self.client.get("/api/feedback").json() if r["decision"] != "approved"
+                   and (r["comment"] or "").strip())
+        self.assertTrue(row["used_as_lesson"])
+        off = self.client.patch(f"/api/feedback/{row['id']}", json={"lesson": False})
+        self.assertEqual(off.status_code, 200)
+        self.assertEqual((off.json()["lesson"], off.json()["used_as_lesson"]), (False, False))
+        again = next(r for r in self.client.get("/api/feedback").json() if r["id"] == row["id"])
+        self.assertFalse(again["used_as_lesson"])
+        on = self.client.patch(f"/api/feedback/{row['id']}", json={"lesson": True})
+        self.assertTrue(on.json()["used_as_lesson"])
+
+    def test_switching_a_lesson_refuses_bad_input_and_unknown_ids(self):
+        row = self.client.get("/api/feedback").json()[0]
+        for body in ({}, {"lesson": "no"}, {"lesson": 1}):
+            with self.subTest(body=body):
+                self.assertEqual(self.client.patch(f"/api/feedback/{row['id']}", json=body).status_code, 422)
+        self.assertEqual(self.client.patch("/api/feedback/no-such-id", json={"lesson": False}).status_code, 404)
+
     def test_run_detail_404(self):
         response = self.client.get("/api/runs/s-nothing")
         self.assertEqual(response.status_code, 404)
@@ -157,6 +176,7 @@ class Api(unittest.TestCase):
         self.assertIsNone(by_run["e-0a01"]["session_id"])
         self.assertTrue(all(r["stage"] == "pr" for r in self.client.get("/api/feedback?gate=pr").json()))
         self.assertEqual(self.client.get("/api/feedback?gate=nope").status_code, 422)
+        self.assertIn("used_as_lesson", feedback[0])
         usage = self.client.get("/api/usage").json()
         self.assertEqual(usage["total"]["runs"], 6)
         self.assertEqual(self.client.get("/api/prices").json()["as_of"], "2026-12")
@@ -255,22 +275,32 @@ class Api(unittest.TestCase):
         self.assertEqual(len(self.adk.runs), 2)
         self.assertEqual(self.adk.runs[-1][2][0]["functionResponse"]["id"], "retry")
 
-    def test_the_last_build_round_cannot_be_sent_back(self):
-        # s-demo0003 is in round 1: the PR gate offers a send-back.
+    def test_the_last_pr_review_round_cannot_be_sent_back(self):
+        # s-demo0003 is in PR review round 1: the PR gate offers a send-back.
         self.open_gate("s-demo0003", tool="commit_and_open_pr", call_id="pr-1")
         gate = self.client.get("/api/runs/s-demo0003").json()["gate"]
         self.assertEqual((gate["round"], gate["max_rounds"], gate["can_send_back"]), (1, 3, True))
-        # Two more Coding turns: round 3 of 3, nothing left to send it back to.
         trail = Path(self.demo["audit_dir"]) / "s-demo0003.jsonl"
-        with trail.open("a", encoding="utf-8") as f:
-            for seq in (900, 901):
-                f.write(json.dumps({"seq": seq, "ts": "2099-01-01T00:00:00+00:00", "event": "agent_start",
-                                    "session": "s-demo0003", "agent": "coding"}) + "\n")
+
+        def append(seq, **record):
+            with trail.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"seq": seq, "ts": "2099-01-01T00:00:00+00:00",
+                                    "session": "s-demo0003", **record}) + "\n")
+
+        # More Coding turns are Code Review's rounds: they do not use up the human's.
+        for seq in (900, 901):
+            append(seq, event="agent_start", agent="coding")
+        gate = self.client.get("/api/runs/s-demo0003").json()["gate"]
+        self.assertEqual((gate["round"], gate["can_send_back"]), (1, True))
+        # Two send-backs by the human: round 3 of 3, nothing left to send it back to.
+        for seq in (902, 903):
+            append(seq, event="human_decision", agent="code_review", gate="pr", confirmed=False,
+                   payload={"comment": "More"})
         gate = self.client.get("/api/runs/s-demo0003").json()["gate"]
         self.assertEqual((gate["round"], gate["can_send_back"]), (3, False))
         back = self.client.post("/api/runs/s-demo0003/gate", json={"action": "send_back", "comment": "More"})
         self.assertEqual(back.status_code, 422)
-        self.assertIn("No build round is left", back.json()["detail"])
+        self.assertIn("No PR review round is left", back.json()["detail"])
         self.assertEqual(self.adk.runs, [])
         self.assertEqual(self.client.post("/api/runs/s-demo0003/gate", json={"action": "reject"}).status_code, 202)
 

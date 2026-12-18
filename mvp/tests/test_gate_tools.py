@@ -559,6 +559,32 @@ class TestsInThePr(GateToolsTest):
             rt.commit_and_open_pr("Visits", "## Task", tool_context=ctx)
         self.assertNotIn("Not built", c.call_args.args[1])
 
+    def test_a_run_opens_at_most_one_pull_request(self):
+        rt = importlib.import_module("dev_team.review_tools")
+        L = self.logic
+        ctx = FakeToolContext({L.LAST_TESTS: {"status": "passed"}})
+        opened = {"status": "success", "branch": "agent/x", "pr_url": "https://github.com/o/r/pull/7"}
+        with mock.patch.object(rt.tools, "commit_and_open_pr", return_value=opened) as c:
+            first = rt.commit_and_open_pr("Visits", "Body", tool_context=ctx)
+            second = rt.commit_and_open_pr("Visits", "Body", tool_context=ctx)
+        self.assertEqual(c.call_count, 1, "the second call never reaches git or GitHub")
+        self.assertEqual(first, opened)
+        self.assertEqual((second["status"], second["pr_url"], second["already_open"]),
+                         ("success", opened["pr_url"], True))
+        self.assertEqual(ctx.state[L.PR_OPENED], {"branch": "agent/x", "pr_url": opened["pr_url"]})
+
+    def test_a_failed_or_local_only_attempt_is_not_remembered(self):
+        rt = importlib.import_module("dev_team.review_tools")
+        for result in ({"status": "error", "committed_locally": True, "pushed": False, "branch": "agent/x"},
+                       {"status": "success", "committed_locally": True, "branch": "agent/x"}):
+            with self.subTest(result=result):
+                ctx = FakeToolContext()
+                with mock.patch.object(rt.tools, "commit_and_open_pr", return_value=result) as c:
+                    rt.commit_and_open_pr("Visits", "Body", tool_context=ctx)
+                    rt.commit_and_open_pr("Visits", "Body", tool_context=ctx)
+                self.assertEqual(c.call_count, 2, "a retry reaches the tool")
+                self.assertNotIn(self.logic.PR_OPENED, ctx.state)
+
     def test_the_wrapper_declares_the_same_arguments(self):
         rt = importlib.import_module("dev_team.review_tools")
         decl = FunctionTool(rt.commit_and_open_pr)._get_declaration()
@@ -642,6 +668,8 @@ class RunSafety(GateToolsTest):
         park.assert_called_once()
         self.assertIn("e-9", park.call_args.args[0])
         self.assertIsNone(ctx.state[self.logic.RUN_BRANCH])
+        # Only corrections a human left switched on are read back as lessons.
+        self.assertTrue(store.recent.call_args.kwargs.get("lessons_only"))
 
     def test_test_runs_stop_at_the_limit_in_each_turn(self):
         g, limit = self.gates, self.logic.MAX_TEST_RUNS_PER_TURN

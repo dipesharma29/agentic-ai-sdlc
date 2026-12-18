@@ -149,7 +149,8 @@ of session -> {driving: bool, last_error}. The UI polls (every 2 s while a run i
     "pending"|"active"|"done"|"waiting"|"skipped"|"failed", rounds, duration_ms}`.
   - `gate`: null or `{kind: "story"|"pr", call_id, story: {user_story, acceptance_criteria,
     out_of_scope, text}|null, pr: {title, body}|null, round, max_rounds, can_send_back}`.
-    `round` is the story round (story gate, max 3) or build round (PR gate, max 3) under
+    `round` is the story round (story gate, max 3) or the PR review round (PR gate, max 3:
+    1 + the human's PR send-backs so far; Code Review's own rounds do not count) under
     way, null if unknown; `can_send_back` is false in the last round, where a send-back
     has no round left and the dev team treats it as a rejection.
   - `timeline`: `[{seq, ts, agent, kind: "agent"|"tool"|"model"|"decision"|"error"|"run",
@@ -176,6 +177,11 @@ of session -> {driving: bool, last_error}. The UI polls (every 2 s while a run i
 - `GET /api/stories` -> every story across runs `[{run_id, task, version, verdict,
   user_story, acceptance_criteria, out_of_scope, comment, proposed_at}]`, newest first.
 - `GET /api/feedback` -> feedback store decisions, newest first, plus `?gate=story|pr`.
+  Each row has `lesson` (the human's switch) and `used_as_lesson` (later runs read it: a
+  send-back or rejection with a comment, switched on). An approval is never a lesson.
+- `PATCH /api/feedback/{id}` with `{"lesson": true|false}` switches one decision on or off
+  as a lesson and returns the row; 422 for any other body, 404 for an unknown id. Nothing
+  is deleted. The Feedback page shows a Lesson column with this switch.
 - `GET /api/usage` -> `{total:{runs, prompt, output, cost_usd}, by_day:[{day, runs,
   cost_usd, tokens}], by_model:[...], by_agent:[...], runs:[{id, task, started_at,
   cost_usd, tokens}]}`.

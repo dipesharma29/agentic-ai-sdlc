@@ -126,6 +126,44 @@ class StoreBehaviour:
             self.store.record(decision(repo=""))
         self.assertEqual(self.store.all(), [])
 
+    def test_lessons_are_corrections_with_a_comment_that_are_switched_on(self):
+        self.store.record(decision(verdict="approved", comment="good work"))
+        self.store.record(decision(verdict="changes_requested", comment=""))
+        sent_back = self.store.record(decision(verdict="changes_requested", comment="Split it"))
+        rejected = self.store.record(decision(verdict="rejected", comment="Out of scope"))
+        off = self.store.record(decision(verdict="changes_requested", comment="one more time",
+                                         lesson=False))
+        got = {d.id for d in self.store.recent("acme/site", "", k=10, lessons_only=True)}
+        self.assertEqual(got, {sent_back, rejected})
+        self.assertNotIn(off, got)
+        self.assertEqual(len(self.store.recent("acme/site", "", k=10)), 5,
+                         "without lessons_only every decision is still returned")
+
+    def test_k_counts_lessons_only(self):
+        for n in range(3):
+            self.store.record(decision(verdict="approved", comment=f"praise {n}"))
+        kept = self.store.record(decision(verdict="rejected", comment="real lesson"))
+        self.assertEqual([d.id for d in self.store.recent("acme/site", "", k=1, lessons_only=True)],
+                         [kept])
+
+    def test_set_lesson_switches_a_decision_off_and_on(self):
+        new_id = self.store.record(decision(verdict="changes_requested", comment="Split it"))
+        self.assertTrue(self.store.set_lesson(new_id, False))
+        self.assertEqual(self.store.recent("acme/site", lessons_only=True), [])
+        [row] = self.store.all()
+        self.assertIs(row.lesson, False)
+        self.assertEqual(row.comment, "Split it", "nothing else changes")
+        self.assertTrue(self.store.set_lesson(new_id, True))
+        self.assertEqual(len(self.store.recent("acme/site", lessons_only=True)), 1)
+
+    def test_set_lesson_on_an_unknown_id_or_with_a_non_bool(self):
+        self.assertFalse(self.store.set_lesson("no-such-id", False))
+        new_id = self.store.record(decision(verdict="rejected", comment="x"))
+        with self.assertRaises(ValueError):
+            self.store.set_lesson(new_id, "no")
+        with self.assertRaises(ValueError):
+            self.store.record(decision(lesson="yes"))
+
 
 class InMemoryStoreTest(StoreBehaviour, unittest.TestCase):
     def make_store(self):
@@ -157,6 +195,19 @@ class SqliteStoreTest(StoreBehaviour, unittest.TestCase):
         again = store_mod.SqliteFeedbackStore(self.store.path)
         self.assertEqual([d.id for d in again.recent("acme/site")], [new_id])
 
+    def test_a_row_saved_before_the_lesson_field_reads_as_switched_on(self):
+        with sqlite3.connect(self.store.path) as conn:
+            conn.execute(
+                "INSERT INTO feedback (id, repo, stage, decision, created_at, schema_version, data)"
+                " VALUES ('old', 'acme/site', 'story', 'changes_requested', '2026-12-01T00:00:00+00:00',"
+                " 1, ?)", (json.dumps({"run_id": "", "comment": "Split it", "story": "",
+                                       "agent_models": {}, "commit": ""}),))
+        conn.close()
+        [old] = self.store.recent("acme/site", lessons_only=True)
+        self.assertIs(old.lesson, True)
+        self.assertTrue(self.store.set_lesson("old", False))
+        self.assertEqual(self.store.recent("acme/site", lessons_only=True), [])
+
     def test_schema_matches_the_firestore_shape(self):
         self.store.record(decision(comment="c", story="s", run_id="r", commit="h", agent_models={"a": "b"}))
         with sqlite3.connect(self.store.path) as conn:
@@ -168,7 +219,7 @@ class SqliteStoreTest(StoreBehaviour, unittest.TestCase):
         self.assertEqual(
             columns, ["id", "repo", "stage", "decision", "created_at", "schema_version", "data"]
         )
-        self.assertEqual(set(data), {"run_id", "comment", "story", "agent_models", "commit"})
+        self.assertEqual(set(data), {"run_id", "comment", "story", "agent_models", "commit", "lesson"})
 
 
 class ExportTest(unittest.TestCase):
@@ -187,7 +238,7 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         expected = {
             "id", "repo", "stage", "decision", "created_at", "schema_version",
-            "run_id", "comment", "story", "agent_models", "commit",
+            "run_id", "comment", "story", "agent_models", "commit", "lesson",
         }
         for line in lines:
             self.assertEqual(set(json.loads(line)), expected)

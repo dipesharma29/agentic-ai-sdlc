@@ -346,6 +346,50 @@ class TestSection(unittest.TestCase):
 
 
 
+class TestCasesInThePr(unittest.TestCase):
+    """The PR body names every test that ran, folded, so a GitHub reviewer sees them."""
+
+    def result(self, cases, total=None):
+        return {"status": "passed", "exit_code": 0,
+                "tests": {"total": len(cases) if total is None else total, "passed": len(cases),
+                          "failed": 0, "skipped": 0, "failures": [], "cases": cases}}
+
+    def test_every_case_is_listed_with_its_outcome(self):
+        cases = [{"test": "tests.test_pets::test_list", "outcome": "passed"},
+                 {"test": "tests.test_pets::test_404", "outcome": "failed"},
+                 {"test": "tests.test_pets::test_later", "outcome": "skipped"}]
+        section = logic.format_test_section(self.result(cases))
+        self.assertIn("<details>\n<summary>All 3 test cases</summary>", section)
+        for line in ("- passed: `tests.test_pets::test_list`", "- failed: `tests.test_pets::test_404`",
+                     "- skipped: `tests.test_pets::test_later`"):
+            self.assertIn(line, section)
+        self.assertTrue(section.rstrip().endswith("</details>"))
+        self.assertLess(section.index("- Tests:"), section.index("<details>"))
+
+    def test_no_cases_means_no_list(self):
+        self.assertNotIn("<details>", logic.format_test_section(self.result([])))
+        self.assertNotIn("<details>", logic.format_test_section(
+            {"status": "passed", "tests": {"total": 2, "passed": 2, "failed": 0, "skipped": 0}}))
+        self.assertEqual(logic.format_test_cases(None), "")
+        self.assertEqual(logic.format_test_cases([{"test": "", "outcome": "passed"}, "x"]), "")
+
+    def test_a_long_list_is_capped_and_says_how_many_more(self):
+        cases = [{"test": f"t{n}", "outcome": "passed"} for n in range(logic.MAX_PR_CASES)]
+        section = logic.format_test_cases(cases, total=450)
+        self.assertIn("All 450 test cases", section)
+        self.assertIn("- and 150 more, not listed here", section)
+
+    def test_the_list_stays_inside_its_character_budget(self):
+        cases = [{"test": "x" * 300 + str(n), "outcome": "passed"} for n in range(200)]
+        section = logic.format_test_cases(cases)
+        self.assertLess(len(section), logic.MAX_PR_CASES_CHARS + 500)
+        self.assertIn("more, not listed here", section)
+
+    def test_a_backtick_in_a_name_cannot_break_the_markdown(self):
+        section = logic.format_test_cases([{"test": "test_`odd`", "outcome": "passed"}])
+        self.assertIn("`test_'odd'`", section)
+
+
 class RunBranch(unittest.TestCase):
     """branch_action: a run touches the shared clone only on its own branch."""
 

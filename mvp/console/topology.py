@@ -111,7 +111,7 @@ def _static() -> list[dict]:
                                 "parent": "dev_team", "order": 2, "max_iterations": 2},
               "build_and_verify": {"id": "build_and_verify", "kind": "loop",
                                    "label": label("build_and_verify"), "parent": "dev_team", "order": 3,
-                                   "max_iterations": 3}}
+                                   "max_iterations": 5}}
     nodes = [groups["dev_team"]]
     for name, parent, order, model, tools in agents:
         if parent in groups and groups[parent] not in nodes:

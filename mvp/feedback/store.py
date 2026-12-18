@@ -15,6 +15,11 @@ redesign:
 - every other field lives in one JSON ``data`` column whose keys map 1:1 to
   document fields, so adding a field needs no migration.
 
+A decision is a *lesson* for later runs only if a human corrected something (a send-back
+or a rejection), it has a comment, and no human has switched it off (``lesson=False``):
+an approval's comment ("good work") is praise, not guidance. ``set_lesson`` switches one
+decision on or off; nothing is ever deleted.
+
 Invalid input (an unknown stage or decision, an empty repo) raises ``ValueError``.
 This is a library, not an agent tool: the tool that wraps it turns errors into the
 ``{"status": "error", ...}`` dict the model reads.
@@ -34,9 +39,12 @@ from typing import Protocol
 SCHEMA_VERSION = 1
 STAGES = ("story", "architecture", "pr")
 DECISIONS = ("approved", "rejected", "changes_requested")
+# Only a correction can teach a later run something.
+LESSON_DECISIONS = ("changes_requested", "rejected")
 
-# Fields stored in the JSON ``data`` column. Everything else is a column of its own.
-DATA_FIELDS = ("run_id", "comment", "story", "agent_models", "commit")
+# Fields stored in the JSON ``data`` column. Everything else is a column of its own. A row
+# saved before a field existed reads it as the field's default (``lesson`` is True).
+DATA_FIELDS = ("run_id", "comment", "story", "agent_models", "commit", "lesson")
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "feedback.db"
 
@@ -74,6 +82,7 @@ class Decision:
     run_id: str = ""
     agent_models: dict = field(default_factory=dict)
     commit: str = ""
+    lesson: bool = True
     id: str = ""
     created_at: str = ""
     schema_version: int = SCHEMA_VERSION
@@ -112,7 +121,8 @@ class FeedbackStore(Protocol):
         """
         ...
 
-    def recent(self, repo: str, query: str = "", k: int = 5) -> list[Decision]:
+    def recent(self, repo: str, query: str = "", k: int = 5,
+               lessons_only: bool = False) -> list[Decision]:
         """Return up to k past decisions for one repo, most relevant first.
 
         Args:
@@ -120,6 +130,16 @@ class FeedbackStore(Protocol):
             query: Free text, usually the new task. Ranked by shared words with each
                 decision's comment and story; newer wins a tie.
             k: The most decisions to return.
+            lessons_only: keep only decisions that are lessons (see is_lesson).
+        """
+        ...
+
+    def set_lesson(self, decision_id: str, lesson: bool) -> bool:
+        """Switch one decision on or off as a lesson. Returns False if no such id.
+
+        Args:
+            decision_id: The decision's id.
+            lesson: False keeps it out of every later run's lessons.
         """
         ...
 
@@ -156,6 +176,17 @@ def rank(decisions: list[Decision], query: str, k: int) -> list[Decision]:
     return ranked[: max(k, 0)]
 
 
+def is_lesson(decision: Decision) -> bool:
+    """Whether a later run should read this decision: a correction, with a comment, that
+    no human switched off."""
+    return (decision.lesson is not False and decision.decision in LESSON_DECISIONS
+            and bool(str(decision.comment or "").strip()))
+
+
+def _lessons(decisions: list[Decision], lessons_only: bool) -> list[Decision]:
+    return [d for d in decisions if is_lesson(d)] if lessons_only else decisions
+
+
 def prepare(decision: Decision) -> Decision:
     """Check a decision and fill in its id and timestamp.
 
@@ -168,6 +199,8 @@ def prepare(decision: Decision) -> Decision:
         raise ValueError(f"stage must be one of {STAGES}, not {decision.stage!r}")
     if decision.decision not in DECISIONS:
         raise ValueError(f"decision must be one of {DECISIONS}, not {decision.decision!r}")
+    if not isinstance(decision.lesson, bool):
+        raise ValueError("lesson must be True or False")
     if not decision.id:
         decision.id = str(uuid.uuid4())
     if not decision.created_at:
@@ -191,18 +224,35 @@ class InMemoryFeedbackStore:
         self.rows.append(Decision.from_document(decision.to_document()))
         return decision.id
 
-    def recent(self, repo: str, query: str = "", k: int = 5) -> list[Decision]:
+    def recent(self, repo: str, query: str = "", k: int = 5,
+               lessons_only: bool = False) -> list[Decision]:
         """Return up to k past decisions for one repo, most relevant first.
 
         Args:
             repo: Only decisions for this repository are considered.
             query: Free text ranked by shared words with comment and story.
             k: The most decisions to return.
+            lessons_only: keep only decisions that are lessons (see is_lesson).
         """
         # Newest first; on an equal timestamp the later insert counts as newer.
         indexed = [(row.created_at, n, row) for n, row in enumerate(self.rows) if row.repo == repo]
         newest = [row for _, _, row in sorted(indexed, key=lambda t: (t[0], t[1]), reverse=True)]
-        return rank(newest, query, k)
+        return rank(_lessons(newest, lessons_only), query, k)
+
+    def set_lesson(self, decision_id: str, lesson: bool) -> bool:
+        """Switch one decision on or off as a lesson. Returns False if no such id.
+
+        Args:
+            decision_id: The decision's id.
+            lesson: False keeps it out of every later run's lessons.
+        """
+        if not isinstance(lesson, bool):
+            raise ValueError("lesson must be True or False")
+        for row in self.rows:
+            if row.id == decision_id:
+                row.lesson = lesson
+                return True
+        return False
 
     def all(self) -> list[Decision]:
         """Return every decision, oldest first."""
@@ -252,17 +302,38 @@ class SqliteFeedbackStore:
             )
         return decision.id
 
-    def recent(self, repo: str, query: str = "", k: int = 5) -> list[Decision]:
+    def recent(self, repo: str, query: str = "", k: int = 5,
+               lessons_only: bool = False) -> list[Decision]:
         """Return up to k past decisions for one repo, most relevant first.
 
         Args:
             repo: Only decisions for this repository are considered.
             query: Free text ranked by shared words with comment and story.
             k: The most decisions to return.
+            lessons_only: keep only decisions that are lessons (see is_lesson).
         """
         # rowid breaks a tie between two inserts with the same timestamp.
         rows = self.select("WHERE repo = ? ORDER BY created_at DESC, rowid DESC", (repo,))
-        return rank(rows, query, k)
+        return rank(_lessons(rows, lessons_only), query, k)
+
+    def set_lesson(self, decision_id: str, lesson: bool) -> bool:
+        """Switch one decision on or off as a lesson. Returns False if no such id. Only the
+        ``lesson`` key of the row's data changes; the rest of the row is kept as it is.
+
+        Args:
+            decision_id: The decision's id.
+            lesson: False keeps it out of every later run's lessons.
+        """
+        if not isinstance(lesson, bool):
+            raise ValueError("lesson must be True or False")
+        with closing(self.connect()) as conn, conn:
+            row = conn.execute("SELECT data FROM feedback WHERE id = ?", (decision_id,)).fetchone()
+            if row is None:
+                return False
+            data = {**json.loads(row[0]), "lesson": lesson}
+            conn.execute("UPDATE feedback SET data = ? WHERE id = ?",
+                         (json.dumps(data, ensure_ascii=False), decision_id))
+        return True
 
     def all(self) -> list[Decision]:
         """Return every decision, oldest first."""

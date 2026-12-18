@@ -1,11 +1,11 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, type GateKind } from "../api";
+import { api, type FeedbackDecision, type GateKind } from "../api";
 import { useResource } from "../hooks";
 import { Dash, Empty, ErrorBox, FeedbackBadge, PageHeader, SkeletonRows, Time } from "../components/ui";
 import { shortId } from "../format";
 
-const COLS = 6;
+const COLS = 7;
 
 const GATES: GateKind[] = ["story", "architecture", "pr"];
 const GATE_NAME: Record<string, string> = { story: "Story review", architecture: "Architecture review", pr: "PR review" };
@@ -64,6 +64,7 @@ export default function FeedbackPage() {
                 {/* Comment is the fluid, widest column; Repo is optional and yields below 1440px */}
                 <col />
                 <col style={{ width: 200 }} />
+                <col style={{ width: 168 }} />
                 <col className="col-opt col-xl" style={{ width: 176 }} />
               </colgroup>
               <thead>
@@ -73,6 +74,7 @@ export default function FeedbackPage() {
                   <th scope="col">Verdict</th>
                   <th scope="col">Comment</th>
                   <th scope="col">Run</th>
+                  <th scope="col">Lesson</th>
                   <th scope="col" className="col-opt col-xl">
                     Repo
                   </th>
@@ -106,6 +108,7 @@ export default function FeedbackPage() {
                         {d.comment ? <span style={{ whiteSpace: "pre-wrap" }}>{d.comment}</span> : <Dash />}
                       </td>
                       <RunCell sessionId={d.session_id ?? null} task={d.task ?? ""} runId={d.run_id} />
+                      <LessonCell decision={d} onChanged={() => void res.reload()} />
                       <td className="col-opt col-xl mono" style={{ fontSize: "var(--text-sm)" }} title={d.repo ?? undefined}>
                         {d.repo ?? <Dash />}
                       </td>
@@ -118,6 +121,65 @@ export default function FeedbackPage() {
         </div>
       )}
     </>
+  );
+}
+
+export const NEVER_A_LESSON = "Approvals and decisions without a comment are never given to later runs.";
+
+/**
+ * Whether later runs read this decision as a lesson, and the switch to change it. Only a
+ * send-back or rejection with a comment can be one; the switch keeps a test comment out.
+ */
+function LessonCell({ decision, onChanged }: { decision: FeedbackDecision; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (decision.used_as_lesson === undefined) {
+    return (
+      <td>
+        <Dash />
+      </td>
+    );
+  }
+  const correction = decision.decision !== "approved" && Boolean((decision.comment ?? "").trim());
+  if (!correction) {
+    return (
+      <td className="muted" title={NEVER_A_LESSON}>
+        Never
+      </td>
+    );
+  }
+  const on = decision.lesson !== false;
+  const toggle = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setLesson(decision.id, !on);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <td className="wrap">
+      <span>{on ? "Used" : "Off"}</span>{" "}
+      <button
+        type="button"
+        className="btn btn-sm"
+        aria-pressed={on}
+        aria-label={`Use as a lesson: ${(decision.comment ?? "").slice(0, 60)}`}
+        disabled={busy}
+        onClick={() => void toggle()}
+      >
+        {on ? "Turn off" : "Turn on"}
+      </button>
+      {error ? (
+        <span role="alert" style={{ display: "block", color: "var(--danger-text)" }}>
+          {error}
+        </span>
+      ) : null}
+    </td>
   );
 }
 

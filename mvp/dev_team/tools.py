@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
@@ -440,7 +441,6 @@ def create_branch(name: str) -> dict:
     slug = re.sub(r"^agent-", "", slug)[:50]
     if not slug:
         return {"status": "error", "message": "Invalid branch name"}
-    branch = BRANCH_PREFIX + slug
     base = os.getenv("BASE_BRANCH", "main")
     if _git("status", "--porcelain").stdout.strip():
         return {"status": "error",
@@ -448,23 +448,58 @@ def create_branch(name: str) -> dict:
     # Branch from the remote's latest base, not from whatever the clone last saw, so the
     # agent never re-fixes something already merged. Without a remote, or if the fetch
     # fails, fall back to the local base and say so.
-    start, note = base, None
+    start, notes, remote_heads = base, [], set()
     if _git("remote", "get-url", "origin").returncode == 0:
         token = os.getenv("GITHUB_TOKEN", "")
-        fetched = _git("fetch", "--quiet", "origin", base,
-                       env=_github_auth_env(token) if token else None)
+        auth = _github_auth_env(token) if token else None
+        fetched = _git("fetch", "--quiet", "origin", base, env=auth)
         if fetched.returncode == 0:
             start = f"origin/{base}"
         else:
-            note = "Could not fetch origin; branched from the local base, which may be out of date."
+            notes.append("Could not fetch origin; branched from the local base, which may be out of date.")
+        heads = _remote_heads(auth)
+        if heads is None:
+            notes.append("Could not list the remote's branches; the name was checked locally only.")
+        else:
+            remote_heads = heads
+    # A name already used, here or on the remote (an earlier run of the same task, or work
+    # set aside by park_leftovers), gets a number, so the push can never clash with it.
+    branch = _free_branch(BRANCH_PREFIX + slug, remote_heads)
+    if branch is None:
+        return {"status": "error", "message": f"Every name from {BRANCH_PREFIX}{slug} to "
+                                              f"-{MAX_BRANCH_SUFFIX} is taken; pick another name"}
     _git("checkout", base)
     r = _git("checkout", "-b", branch, start)
     if r.returncode != 0:
         return {"status": "error", "message": r.stderr.strip()}
     result = {"status": "success", "branch": branch, "base": start}
-    if note:
-        result["note"] = note
+    if branch != BRANCH_PREFIX + slug:
+        notes.append(f"{BRANCH_PREFIX}{slug} was already taken, so this run works on {branch}.")
+    if notes:
+        result["note"] = " ".join(notes)
     return result
+
+
+MAX_BRANCH_SUFFIX = 50
+
+
+def _remote_heads(env) -> set[str] | None:
+    """The branch names origin has, or None if they could not be listed."""
+    listed = _git("ls-remote", "--heads", "origin", env=env)
+    if listed.returncode != 0:
+        return None
+    return {line.split("refs/heads/", 1)[1].strip()
+            for line in listed.stdout.splitlines() if "refs/heads/" in line}
+
+
+def _free_branch(name: str, remote_heads: set[str]) -> str | None:
+    """name, or name-2, name-3 and so on: the first not used locally or on the remote."""
+    for n in range(1, MAX_BRANCH_SUFFIX + 1):
+        candidate = name if n == 1 else f"{name}-{n}"
+        local = _git("rev-parse", "--verify", "--quiet", f"refs/heads/{candidate}").returncode == 0
+        if not local and candidate not in remote_heads:
+            return candidate
+    return None
 
 
 def is_clean() -> bool:
@@ -599,6 +634,8 @@ def show_changes() -> dict:
 def commit_and_open_pr(title: str, body: str) -> dict:
     """Commit all changes on the current agent/ branch, push it, and open a pull request.
     Only call this after run_tests passed. A human reviews and merges the PR; you never merge.
+    Safe to call again: it commits only what is uncommitted, pushes again if a push failed,
+    and returns the pull request already open for this branch instead of opening another.
 
     Args:
         title: short PR title.
@@ -607,12 +644,14 @@ def commit_and_open_pr(title: str, body: str) -> dict:
     branch = _current_branch()
     if not branch.startswith(BRANCH_PREFIX):
         return {"status": "error", "message": "Not on an agent/ branch"}
-    if not _git("status", "--porcelain").stdout.strip():
+    if _git("status", "--porcelain").stdout.strip():
+        _git("add", "-A")
+        c = _git("commit", "-m", title)
+        if c.returncode != 0:
+            return {"status": "error", "message": c.stderr.strip()}
+    elif not _commits_ahead():
         return {"status": "error", "message": "No changes to commit"}
-    _git("add", "-A")
-    c = _git("commit", "-m", title)
-    if c.returncode != 0:
-        return {"status": "error", "message": c.stderr.strip()}
+    # From here on the work is committed on the branch, whatever happens next.
 
     repo_slug, token = os.getenv("GITHUB_REPO", ""), os.getenv("GITHUB_TOKEN", "")
     if not (repo_slug and token):
@@ -620,12 +659,22 @@ def commit_and_open_pr(title: str, body: str) -> dict:
                 "note": "GITHUB_REPO / GITHUB_TOKEN not set, so nothing was pushed and no PR was opened."}
 
     # The token travels in a header set through the environment, never in argv or the URL.
+    # Never a force-push: a branch of the same name on GitHub is someone else's work.
     auth_env = _github_auth_env(token)
     p = _git("push", f"https://github.com/{repo_slug}.git", f"{branch}:{branch}", env=auth_env)
     if p.returncode != 0:
-        message = p.stderr.replace(token, "***").replace(auth_env["GIT_CONFIG_VALUE_0"], "***")
-        return {"status": "error", "message": message.strip()}
+        message = p.stderr.replace(token, "***").replace(auth_env["GIT_CONFIG_VALUE_0"], "***").strip()
+        clash = any(w in message for w in ("non-fast-forward", "fetch first", "[rejected]"))
+        why = (f"GitHub already has a branch named {branch} with other work, so it was not "
+               "overwritten." if clash else f"The push failed: {message}")
+        return {"status": "error", "committed_locally": True, "pushed": False, "branch": branch,
+                "message": f"{why} The commit is safe on the local branch {branch}; nothing "
+                           "was force-pushed. A human can push it, or calling commit_and_open_pr "
+                           "again retries the push.", "detail": message[:300]}
 
+    existing = _open_pr(repo_slug, branch, token)
+    if existing:
+        return {"status": "success", "branch": branch, "pr_url": existing, "already_open": True}
     req = urllib.request.Request(
         f"https://api.github.com/repos/{repo_slug}/pulls", method="POST",
         data=json.dumps({"title": title, "body": body, "head": branch,
@@ -635,9 +684,12 @@ def commit_and_open_pr(title: str, body: str) -> dict:
         with urllib.request.urlopen(req, timeout=30) as resp:
             pr = json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        # The branch is already pushed, so say so: the work is not lost and a
-        # human can open the PR by hand. Common causes: a PR already exists for
-        # this branch, or the token lacks pull-request write access.
+        # A pull request opened meanwhile (a call made twice) is that pull request.
+        existing = _open_pr(repo_slug, branch, token) if e.code == 422 else None
+        if existing:
+            return {"status": "success", "branch": branch, "pr_url": existing, "already_open": True}
+        # The branch is already pushed, so say so: the work is not lost and a human can
+        # open the PR by hand. A common cause: the token lacks pull-request write access.
         detail = e.read().decode("utf-8", "replace")[:300].replace(token, "***")
         return {"status": "error", "pushed": True, "branch": branch,
                 "message": f"Pushed, but GitHub refused the pull request ({e.code}): {detail}"}
@@ -645,3 +697,31 @@ def commit_and_open_pr(title: str, body: str) -> dict:
         return {"status": "error", "pushed": True, "branch": branch,
                 "message": f"Pushed, but could not reach GitHub: {str(e.reason)[:200]}"}
     return {"status": "success", "branch": branch, "pr_url": pr.get("html_url")}
+
+
+def _commits_ahead() -> bool:
+    """Whether the branch has commits its base does not (the remote's base when known)."""
+    base = os.getenv("BASE_BRANCH", "main")
+    for ref in (f"origin/{base}", base):
+        if _git("rev-parse", "--verify", "--quiet", ref).returncode == 0:
+            counted = _git("rev-list", "--count", f"{ref}..HEAD")
+            return counted.returncode == 0 and counted.stdout.strip() not in ("", "0")
+    return False
+
+
+def _open_pr(repo_slug: str, branch: str, token: str) -> str | None:
+    """The link of the open pull request for this branch, or None (none, or GitHub could
+    not be asked: then the caller opens one, and GitHub refuses a duplicate itself)."""
+    owner = repo_slug.split("/", 1)[0]
+    query = urllib.parse.urlencode({"head": f"{owner}:{branch}", "state": "open"})
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo_slug}/pulls?{query}",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            found = json.loads(resp.read())
+    except (urllib.error.URLError, ValueError, TimeoutError):
+        return None
+    if isinstance(found, list) and found and isinstance(found[0], dict):
+        return found[0].get("html_url")
+    return None

@@ -13,9 +13,11 @@ Everything here is enforced in code, not asked for in a prompt:
 - the approved stories are written to the target repo as docs/stories/<session_id>.md, so
   the pull request carries them;
 - a human who rejects the pull request with a reason sends the work back to Coding for
-  another round; with no reason, or with no build round left, the run stops;
-- every human decision is saved to the feedback store, and past decisions for the same
-  repository are given to the next run as lessons.
+  another round; with no reason, or with no send-back left (the human's send-backs are
+  counted apart from Code Review's rounds), the run stops;
+- every human decision is saved to the feedback store, and past corrections for the same
+  repository (send-backs and rejections with a comment, not switched off by a human on the
+  console's Feedback page) are given to the next run as lessons.
 
 The decisions themselves live in gate_logic.py (standard library only, tested in CI).
 """
@@ -91,7 +93,7 @@ def start_run(callback_context: CallbackContext) -> None:
     if callback_context.user_content and callback_context.user_content.parts:
         task = " ".join(p.text or "" for p in callback_context.user_content.parts)
     try:
-        past = _feedback_store().recent(_repo(), task, LESSONS_PER_RUN)
+        past = _feedback_store().recent(_repo(), task, LESSONS_PER_RUN, lessons_only=True)
     except Exception:  # noqa: BLE001 - no lessons is better than no run
         log.exception("Could not read past feedback")
         past = []
@@ -140,18 +142,22 @@ def require_approved(callback_context: CallbackContext) -> types.Content | None:
 def start_build_round(callback_context: CallbackContext) -> types.Content | None:
     """before_agent_callback for the Coding agent, the first of each build round.
 
-    Applies require_approved, counts the round (state build_round, which the PR gate
-    reads to know whether a send-back can still get a round), then lifts the hold a PR
-    send-back put on approval: from here on, the new round's review may approve again.
+    Applies require_approved, then counts the round (gate_logic.next_build_round). A round
+    after a human's PR send-back is the human's, and lifts the hold that send-back put on
+    approval; any other is a Code Review round, and one beyond MAX_REVIEW_ROUNDS stops the
+    run (run_blocked) and ends the loop, so Testing and Code Review are skipped too.
     """
     skipped = require_approved(callback_context)
-    if skipped is None:
-        state = callback_context.state
-        done = state.get(logic.BUILD_ROUND)
-        state[logic.BUILD_ROUND] = (done if isinstance(done, int) else 0) + 1
-        if state.get(logic.PR_SENT_BACK):
-            state[logic.PR_SENT_BACK] = None
-    return skipped
+    if skipped is not None:
+        return skipped
+    state = callback_context.state
+    updates, allowed = logic.next_build_round(state.to_dict())
+    for key, value in updates.items():
+        state[key] = value
+    if allowed:
+        return None
+    callback_context.actions.escalate = True
+    return _skip(callback_context.agent_name, updates["run_blocked"])
 
 
 def require_not_blocked(callback_context: CallbackContext) -> types.Content | None:
@@ -593,24 +599,26 @@ def record_pr_decision(tool: BaseTool, args: dict, tool_context: ToolContext,
     if tool.name != "commit_and_open_pr" or confirmation is None:
         return None
     asked, comment = logic.pr_outcome(confirmation.confirmed, confirmation.payload)
-    # In the last build round there is no round left to send the work back to: the
-    # send-back is a rejection, so the run stops instead of claiming the team goes on.
-    verdict, comment = logic.pr_send_back_outcome(asked, comment,
-                                                  tool_context.state.get(logic.BUILD_ROUND))
+    # The human's send-backs are counted on their own (Code Review's rounds never use them
+    # up); past the limit a send-back is a rejection, so the run stops instead of claiming
+    # the team goes on.
+    send_backs = tool_context.state.get(logic.PR_SEND_BACKS)
+    send_backs = send_backs if isinstance(send_backs, int) else 0
+    verdict, comment = logic.pr_send_back_outcome(asked, comment, send_backs)
     recorded = _record("pr", verdict, comment, str(tool_context.state.get("approved_story") or ""),
                        tool_context.invocation_id)
     if verdict != asked:
         return {"status": logic.REJECTED, "comment": comment, "feedback_recorded": recorded,
-                "message": "A human sent this pull request back, but this was the last build "
-                           f"round ({logic.MAX_REVIEW_ROUNDS} of {logic.MAX_REVIEW_ROUNDS}), so "
-                           "no Coding round is left and the run stops. Nothing was committed or "
-                           "pushed. Reply with one line saying the pull request was not opened, "
-                           "and end your turn."}
+                "message": "A human sent this pull request back, but no send-back was left "
+                           f"({logic.MAX_PR_SEND_BACKS} of {logic.MAX_PR_SEND_BACKS} used), so "
+                           "the run stops. Nothing was committed or pushed. Reply with one line "
+                           "saying the pull request was not opened, and end your turn."}
     updates = logic.pr_state_updates(verdict, comment)
     if not updates:
         return None
     for key, value in updates.items():
         tool_context.state[key] = value
+    tool_context.state[logic.PR_SEND_BACKS] = send_backs + 1
     return {"status": logic.CHANGES_REQUESTED, "comment": comment, "feedback_recorded": recorded,
             "message": "A human sent this pull request back with the comment above. Nothing was "
                        "committed or pushed. The Coding agent addresses the comment in the next "

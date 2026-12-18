@@ -404,6 +404,10 @@ export interface FeedbackDecision {
   agent_models: unknown;
   commit: string | null;
   created_at: string;
+  /** The human's switch: false keeps it out of later runs' lessons. Absent on an older backend. */
+  lesson?: boolean;
+  /** Whether later runs read it: a send-back or rejection with a comment, switched on. */
+  used_as_lesson?: boolean;
 }
 
 export interface UsageReport {
@@ -531,6 +535,8 @@ export const api = {
     request<unknown>(`/api/runs/${enc(id)}/gate`, { method: "POST", body: JSON.stringify(answer) }),
   stories: () => request<StoryRow[]>("/api/stories"),
   feedback: (gate?: GateKind) => request<FeedbackDecision[]>(`/api/feedback${gate ? `?gate=${gate}` : ""}`),
+  setLesson: (id: FeedbackDecision["id"], lesson: boolean) =>
+    request<FeedbackDecision>(`/api/feedback/${enc(String(id))}`, { method: "PATCH", body: JSON.stringify({ lesson }) }),
   usage: () => request<UsageReport>("/api/usage"),
   prices: () => request<Prices>("/api/prices"),
 };
