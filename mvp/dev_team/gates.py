@@ -494,7 +494,35 @@ def start_design_round(callback_context: CallbackContext) -> types.Content | Non
     return skipped
 
 
-def submit_architecture(design_impact: bool, summary: str, tool_context: ToolContext) -> dict:
+class DiagramPart(BaseModel):
+    """One part of the application, as the architecture diagram shows it."""
+
+    id: str = Field(description='A short id used by links, e.g. "pets_router".')
+    name: str = Field(description='What a reader calls it, e.g. "Pets router".')
+    kind: str = Field(default="", description="One word: client, service, module, store, "
+                                              "database, queue or external.")
+    status: str = Field(default="existing", description='What this change does to it: "new", '
+                                                        '"changed" or "existing".')
+
+
+class DiagramLink(BaseModel):
+    """One connection between two parts: a call, a request or data passing along it."""
+
+    source: str = Field(description="The id of the part it starts at.")
+    target: str = Field(description="The id of the part it goes to.")
+    label: str = Field(default="", description="A few words: what passes along it.")
+
+
+class Diagram(BaseModel):
+    """The application's architecture after the change, for the reviewer."""
+
+    parts: list[DiagramPart] = Field(description="The application's parts, 2 to 20.")
+    links: list[DiagramLink] = Field(default_factory=list,
+                                     description="How requests and data flow between the parts.")
+
+
+def submit_architecture(design_impact: bool, summary: str, tool_context: ToolContext,
+                        diagram: Diagram | None = None) -> dict:
     """Submit your design for human review, once your documents are written (or you chose
     to write none). Always call it, even with no design impact. The run pauses until a
     person approves it, sends it back with a comment, or rejects it.
@@ -503,6 +531,9 @@ def submit_architecture(design_impact: bool, summary: str, tool_context: ToolCon
         design_impact: true if the change affects the architecture and you wrote documents.
         summary: what changes in the design and why, or why there is no design impact, in
             a few plain sentences.
+        diagram: the application's architecture after the change, drawn for the reviewer:
+            its main parts (2 to 20), each marked new, changed or existing, and the links
+            requests and data follow between them. Always send it.
     """
     state = tool_context.state
     confirmation = tool_context.tool_confirmation
@@ -511,6 +542,7 @@ def submit_architecture(design_impact: bool, summary: str, tool_context: ToolCon
         return {"status": "error", "message": f"The design was already {verdict}. Do not "
                                               "submit it again; end your turn."}
     docs = _docs_changes()
+    drawn, diagram_warnings = logic.normalize_diagram(diagram)
     if confirmation is None:
         design_round = (state.get(logic.DESIGN_ROUND) or 0) + 1
         tool_context.request_confirmation(
@@ -518,12 +550,15 @@ def submit_architecture(design_impact: bool, summary: str, tool_context: ToolCon
                   "with a comment, or reject it with no comment to stop the run.\n\n"
                   + str(summary or "").strip()),
             payload={"design_impact": bool(design_impact), "summary": summary,
-                     "files": docs["files"], "docs_diff": docs["docs_diff"], "comment": ""})
+                     "files": docs["files"], "docs_diff": docs["docs_diff"],
+                     "diagram": drawn, "comment": ""})
         state[logic.DESIGN_ROUND] = design_round
         state[logic.DESIGN_ASKED] = True
         result = {"status": "pending", "message": "Waiting for a human to review the design.",
                   "design_round": design_round, "files": docs["files"],
-                  "docs_diff": docs["docs_diff"]}
+                  "docs_diff": docs["docs_diff"], "diagram": drawn}
+        if diagram_warnings:
+            result["diagram_warnings"] = diagram_warnings
         if docs.get("note"):
             result["note"] = docs["note"]
         return result

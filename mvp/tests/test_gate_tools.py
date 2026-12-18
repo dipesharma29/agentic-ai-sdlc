@@ -317,6 +317,17 @@ class SubmitStories(GateToolsTest):
 
 class Declaration(GateToolsTest):
 
+    def test_the_architecture_diagram_is_declared_inline_and_optional(self):
+        schema = self.gates.InlineSchemaTool(self.gates.submit_architecture)._get_declaration() \
+            .parameters_json_schema
+        self.assertNotIn("$ref", str(schema))
+        self.assertNotIn("diagram", schema.get("required", []))
+        diagram = schema["properties"]["diagram"]
+        parts = diagram["properties"]["parts"]["items"]["properties"]
+        self.assertEqual(set(parts), {"id", "name", "kind", "status"})
+        links = diagram["properties"]["links"]["items"]["properties"]
+        self.assertEqual(set(links), {"source", "target", "label"})
+
     def test_gemini_sees_an_array_of_objects_with_properties(self):
         fields = {"id", "title", "user_story", "acceptance_criteria", "out_of_scope",
                   "technical_notes"}
@@ -365,8 +376,31 @@ class SubmitArchitecture(GateToolsTest):
         self.assertTrue(asked["hint"].endswith("\n\nAdds a visits view."))
         self.assertEqual(asked["payload"], {"design_impact": True, "summary": "Adds a visits view.",
                                             "files": ["docs/adr/0004-x.md"],
-                                            "docs_diff": "+# ADR 4", "comment": ""})
+                                            "docs_diff": "+# ADR 4", "diagram": None, "comment": ""})
         self.assertEqual((ctx.state[L.DESIGN_ROUND], ctx.state[L.DESIGN_ASKED]), (1, True))
+        self.assertIsNone(result["diagram"], "a design without a diagram still opens the gate")
+
+    def test_the_gate_carries_the_checked_diagram(self):
+        L = self.logic
+        ctx = FakeToolContext({L.STORY_VERDICT: L.APPROVED})
+        diagram = self.gates.Diagram(
+            parts=[self.gates.DiagramPart(id="Visits", name="Visits view", kind="module", status="new"),
+                   self.gates.DiagramPart(id="store", name="Store", status="maybe")],
+            links=[self.gates.DiagramLink(source="visits", target="store", label="reads"),
+                   self.gates.DiagramLink(source="visits", target="ghost")])
+        result = self.gates.submit_architecture(True, "Adds a visits view.", tool_context=ctx,
+                                                diagram=diagram)
+        drawn = {"parts": [{"id": "visits", "name": "Visits view", "kind": "module", "status": "new"},
+                           {"id": "store", "name": "Store", "kind": "", "status": "existing"}],
+                 "links": [{"source": "visits", "target": "store", "label": "reads"}]}
+        self.assertEqual(result["diagram"], drawn)
+        self.assertEqual(ctx.asked[0]["payload"]["diagram"], drawn)
+        self.assertEqual(len(result["diagram_warnings"]), 2)
+        # A dict, as a model may send it, is read the same way.
+        ctx2 = FakeToolContext({L.STORY_VERDICT: L.APPROVED})
+        as_dict = self.gates.submit_architecture(True, "Adds a visits view.", tool_context=ctx2,
+                                                 diagram=diagram.model_dump())
+        self.assertEqual(as_dict["diagram"], drawn)
 
     def answer(self, confirmed, comment="", design_round=1):
         L = self.logic

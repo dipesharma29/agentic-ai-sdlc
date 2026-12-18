@@ -5,6 +5,7 @@ import { GATE_LABEL, agentState, gateState, graphStateOf, layoutGraph, type Node
 import { ADK_DOWN_MESSAGE, GatePanel, TRAIL_ONLY_MESSAGE } from "./GatePanel";
 import { AGENT_PAUSED, agentFacts, gateMeta, shortModel } from "./TeamGraph";
 import { Chevron } from "./ui";
+import { ArchitectureDiagram } from "./ArchitectureDiagram";
 
 export const REPLAY_GATE_MESSAGE = "You are looking at a replay. Leave the replay (Live) to answer this gate.";
 
@@ -146,6 +147,8 @@ function AgentBody({ id, model, run }: { id: string; model: string | null; run: 
       </dl>
       {facts.length === 0 ? <p className="note">No activity yet in this run.</p> : null}
 
+      {id === "architecture" ? <DesignSection run={run} /> : null}
+
       <h3 className="drawer-h">Tool calls</h3>
       {tools.length === 0 ? (
         <p className="note">No tool calls yet.</p>
@@ -234,6 +237,42 @@ function GateHistory({ gate, run }: { gate: GateKind; run: RunDetail | null | un
           ))}
         </ol>
       )}
+      {gate === "architecture" ? <DesignSection run={run} /> : null}
     </>
   );
 }
+
+const DESIGN_VERDICT: Record<string, string> = {
+  pending: "Waiting for your review",
+  approved: "Approved",
+  sent_back: "Sent back",
+  rejected: "Rejected",
+};
+
+/**
+ * The application's architecture as the Architecture agent last submitted it in this run:
+ * the diagram the reviewer approves, with the design summary and its review verdict.
+ */
+function DesignSection({ run }: { run: RunDetail | null | undefined }) {
+  const design = run?.design;
+  return (
+    <section className="drawer-design" aria-label="Application architecture">
+      <h3 className="drawer-h">Application architecture</h3>
+      {run?.design === undefined ? (
+        <p className="note">This console's server does not send the design yet.</p>
+      ) : !design ? (
+        <p className="note">The Architecture agent has not submitted a design in this run yet.</p>
+      ) : (
+        <>
+          <p className="note">
+            Design round {design.round}: {DESIGN_VERDICT[design.verdict] ?? design.verdict}.{" "}
+            {design.design_impact ? "Changes the design." : "No design impact."}
+          </p>
+          <ArchitectureDiagram diagram={design.diagram} />
+          {design.summary ? <p className="msg-text">{design.summary}</p> : null}
+        </>
+      )}
+    </section>
+  );
+}
+

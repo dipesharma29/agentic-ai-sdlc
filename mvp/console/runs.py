@@ -879,10 +879,22 @@ def story_gate(feature_summary: str, stories: list[dict], warnings: list[str], t
             "out_of_scope": first["out_of_scope"]}
 
 
-def _architecture(design_impact, summary, files, docs_diff) -> dict:
+def _diagram(*candidates) -> dict | None:
+    """The first candidate that is a drawable architecture diagram, checked by the dev team's
+    own rule (gate_logic.normalize_diagram), or None. An older trail has none."""
+    if not hasattr(gate_logic, "normalize_diagram"):
+        return None
+    for value in candidates:
+        drawn, _ = gate_logic.normalize_diagram(value)
+        if drawn:
+            return drawn
+    return None
+
+
+def _architecture(design_impact, summary, files, docs_diff, diagram=None) -> dict:
     return {"design_impact": bool(design_impact), "summary": _text(summary),
             "files": [str(f) for f in files] if isinstance(files, list) else [],
-            "docs_diff": str(docs_diff or "")}
+            "docs_diff": str(docs_diff or ""), "diagram": diagram}
 
 
 def _gate(kind: str, tool: str, call_id, **parts) -> dict:
@@ -921,9 +933,34 @@ def gate_from_session(session: dict) -> dict | None:
         def pick(key):
             return shown.get(key) if key in shown else oargs.get(key)
         return _gate(kind, tool, call.get("id"), architecture=_architecture(
-            pick("design_impact"), pick("summary"), shown.get("files"), shown.get("docs_diff")))
+            pick("design_impact"), pick("summary"), shown.get("files"), shown.get("docs_diff"),
+            _diagram(shown.get("diagram"), oargs.get("diagram"))))
     pr = {"title": str(oargs.get("title") or ""), "body": str(oargs.get("body") or "")}
     return _gate(kind, tool, call.get("id"), pr=pr)
+
+
+def design(records: list[dict]) -> dict | None:
+    """The latest design the Architecture agent submitted in the session's current task, for
+    the Architecture drawer: {round, design_impact, summary, files, diagram, verdict}, where
+    verdict is the human's answer (approved, sent_back, rejected) or "pending". None when
+    no design was submitted."""
+    current = _current_task(records)
+    outcomes = _decision_outcomes(current)
+    found, args, opened = None, {}, 0
+    for r in current:
+        if r["event"] == "tool_call" and r.get("tool") == "submit_architecture":
+            args = _args(r)
+        elif _pending(r, "submit_architecture"):
+            opened += 1
+            result = _result(r)
+            found = {"round": opened, **_architecture(
+                result.get("design_impact", args.get("design_impact")),
+                result.get("summary") or args.get("summary"), result.get("files"),
+                result.get("docs_diff"), _diagram(result.get("diagram"), args.get("diagram"))),
+                "verdict": "pending"}
+        elif r["event"] == "human_decision" and r.get("gate") == "architecture" and found:
+            found["verdict"] = outcomes[id(r)]["verdict"]
+    return found
 
 
 def _last_call(records: list[dict], tool: str) -> dict:
@@ -955,7 +992,8 @@ def gate_from_trail(records: list[dict]) -> dict | None:
         args = _last_call(records, "submit_architecture")
         return _gate(kind, "submit_architecture", None, architecture=_architecture(
             result.get("design_impact", args.get("design_impact")),
-            result.get("summary") or args.get("summary"), result.get("files"), result.get("docs_diff")))
+            result.get("summary") or args.get("summary"), result.get("files"), result.get("docs_diff"),
+            _diagram(result.get("diagram"), args.get("diagram"))))
     args = _last_call(records, "commit_and_open_pr")
     pr = {"title": str(args.get("title") or ""), "body": str(args.get("body") or ""),
           "tests": pr_tests(records)}
@@ -1502,6 +1540,7 @@ def detail(run_id: str, records: list[dict], prices: dict, live: dict | None = N
         "tests": tests(records),
         "usage": usage(records, prices),
         "stories": stories(records),
+        "design": design(records),
         "decisions": decisions(records),
         "changes": changes(records),
         "graph_state": graph_state(records, out["status"], live.get("gate"), prices),

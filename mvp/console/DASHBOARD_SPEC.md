@@ -144,9 +144,18 @@ redaction of a token inside the text.
     is drawn in the accent colour. Done agents get a check, failed ones danger. A gentle
     pulse on the active tool only, none under prefers-reduced-motion.
   - Pan, zoom and fit-to-view; the graph fits on load and on resize.
+  - It holds still on its own. The layout (chips below or beside, in three widths) is
+    chosen again only when the pane changes by more than `LAYOUT_HYSTERESIS` (48px) from
+    the size it was chosen for, or when the chosen layout would start to scroll sideways
+    (`stableLayout`); the dashboard reserves the page scrollbar's space. When the run moves
+    to another node, the view only pans to it if it is out of view, at the person's zoom
+    (`followViewport`): a poll never resets a zoom or a "Fit" and never jumps sideways.
 - `components/NodeDrawer.tsx`: a right-side drawer (not a modal; Esc closes it, focus
   returns to the node). For an agent: state, model, tokens, cost, time, rounds, its tool
-  calls (args and result, collapsed) and its messages. For a gate: the `GatePanel`.
+  calls (args and result, collapsed) and its messages. For a gate: the `GatePanel`. For the
+  Architecture agent, and for the Architecture review once answered, an "Application
+  architecture" section: the run's latest design (`design`), its round and verdict, and
+  its architecture diagram.
 - `components/Stream.tsx`: chat-style list: agent messages (author, time, text with
   line breaks; no markdown rendering, no dangerouslySetInnerHTML), tool calls as one line
   each, test results, human decisions, errors. It follows new items unless the user has

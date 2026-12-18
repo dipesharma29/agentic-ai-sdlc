@@ -93,11 +93,41 @@ export interface StoryBody {
   size_warnings?: string[];
 }
 
+/** One part of the application in the architecture diagram, as the Architecture agent sent it. */
+export interface DiagramPart {
+  id: string;
+  name: string;
+  /** One word: client, service, module, store, database, queue, external; "" when not given. */
+  kind: string;
+  /** What this change does to the part. */
+  status: "new" | "changed" | "existing";
+}
+
+export interface DiagramLink {
+  source: string;
+  target: string;
+  label: string;
+}
+
+/** The application's architecture after the change (REVIEW_GATES_SPEC "Architecture diagram"). */
+export interface ArchDiagram {
+  parts: DiagramPart[];
+  links: DiagramLink[];
+}
+
 export interface ArchitectureBody {
   design_impact: boolean;
   summary: string;
   files: string[];
   docs_diff: string;
+  /** Null when the agent sent none; absent on an older backend. */
+  diagram?: ArchDiagram | null;
+}
+
+/** The latest design of the run, for the Architecture drawer. */
+export interface DesignVersion extends ArchitectureBody {
+  round: number;
+  verdict: "pending" | "approved" | "sent_back" | "rejected" | string;
 }
 
 /** One test case, when the repository reports them. */
@@ -326,6 +356,8 @@ export interface RunDetail extends Omit<RunSummary, "gate"> {
   stories: StoryVersion[];
   decisions: RunDecision[];
   changes: Changes | null;
+  /** The latest design submitted in the run; null before one, absent on an older backend. */
+  design?: DesignVersion | null;
   /** Dashboard fields: absent on an older backend, so every reader handles their absence. */
   graph_state?: GraphState | null;
   messages?: AgentMessage[];

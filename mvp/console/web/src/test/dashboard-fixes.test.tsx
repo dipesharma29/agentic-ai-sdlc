@@ -21,6 +21,9 @@ import {
   readChipName,
   READABLE_ZOOM,
   readableViewport,
+  LAYOUT_HYSTERESIS,
+  followViewport,
+  stableLayout,
 } from "../graph";
 import { agentFacts } from "../components/TeamGraph";
 import { ReplayLoader } from "../replay";
@@ -143,6 +146,71 @@ describe("layout choice", () => {
     expect(readableViewport(l, w, h).y).toBe(FIT_TOP + 8);
     // a pane big enough is the plain fit, centred
     expect(readableViewport(l, 4000, 4000)).toEqual(fitViewport(l, 4000, 4000));
+  });
+
+  it("never flips between layouts when the pane wobbles across a switch point", () => {
+    // Find a width where the best layout changes, then wobble 15px (a scrollbar) across it.
+    const h = 780;
+    let edge = 0;
+    for (let w = 440; w < 1200 && !edge; w += 1) {
+      if (bestLayout(FALLBACK_GRAPH, w, h).width !== bestLayout(FALLBACK_GRAPH, w + 1, h).width) edge = w + 1;
+    }
+    expect(edge).toBeGreaterThan(0);
+    let choice = stableLayout(FALLBACK_GRAPH, edge, h, null);
+    const first = choice.layout;
+    const widths = new Set<number>();
+    for (const w of [edge - 15, edge, edge - 15, edge, edge - 15, edge]) {
+      choice = stableLayout(FALLBACK_GRAPH, w, h, choice);
+      widths.add(choice.layout.width);
+    }
+    // at most one change (when the wider layout stops fitting), then it holds
+    expect(widths.size).toBeLessThanOrEqual(2);
+    const settled = choice.layout;
+    for (const w of [edge - 15, edge, edge - 15, edge]) {
+      choice = stableLayout(FALLBACK_GRAPH, w, h, choice);
+      expect(choice.layout).toBe(settled);
+    }
+    // it started from the layout chosen at the edge
+    expect(first.width).toBe(bestLayout(FALLBACK_GRAPH, edge, h).width);
+  });
+
+  it("chooses again once the pane really changes size, or the team changes", () => {
+    const narrow = stableLayout(FALLBACK_GRAPH, 440, 780, null);
+    const wide = stableLayout(FALLBACK_GRAPH, 440 + LAYOUT_HYSTERESIS + 400, 780, narrow);
+    expect(wide).not.toBe(narrow);
+    expect(wide.layout).toEqual(bestLayout(FALLBACK_GRAPH, 440 + LAYOUT_HYSTERESIS + 400, 780));
+    const same = stableLayout(FALLBACK_GRAPH, 450, 790, narrow);
+    expect(same).toBe(narrow);
+    const otherTeam = { ...FALLBACK_GRAPH, nodes: [...FALLBACK_GRAPH.nodes] };
+    expect(stableLayout(otherTeam, 450, 790, narrow)).not.toBe(narrow);
+  });
+
+  it("never keeps a layout that has started to scroll sideways", () => {
+    const wide = stableLayout(FALLBACK_GRAPH, 1100, 780, null);
+    expect(wide.layout.width).toBeLessThanOrEqual(1100);
+    const w = wide.layout.width - 10; // within the hysteresis, but the layout no longer fits
+    const next = stableLayout(FALLBACK_GRAPH, w, 780, wide);
+    expect(next.layout.width).toBeLessThanOrEqual(w);
+  });
+
+  it("follows the run without resetting the zoom, and stays put when the node is in view", () => {
+    const [w, h] = [432, 570];
+    const l = bestLayout(FALLBACK_GRAPH, w, h);
+    const first = l.agents[0];
+    const pr = l.gates.find((g) => g.gate === "pr")!;
+    const view = readableViewport(l, w, h, first);
+    // in view, or no current node: no move at all (no sideways jump between agents)
+    expect(followViewport(l, w, h, view, first)).toBeNull();
+    expect(followViewport(l, w, h, view, null)).toBeNull();
+    // out of view: pan to it at the same zoom
+    const zoomed = { ...view, zoom: 0.6 };
+    const moved = followViewport(l, w, h, { ...zoomed, y: 4000 }, pr)!;
+    expect(moved.zoom).toBe(0.6);
+    expect(moved.y + pr.y * moved.zoom).toBeGreaterThanOrEqual(FIT_TOP);
+    expect(moved.y + (pr.y + pr.h) * moved.zoom).toBeLessThanOrEqual(h);
+    // after "Fit" the whole team is in view, so nothing moves
+    const fit = fitViewport(l, w, h, { minZoom: 0.3 });
+    for (const n of [...l.agents, ...l.gates]) expect(followViewport(l, w, h, fit, n)).toBeNull();
   });
 
   it("puts chips beside the label without overlapping it", () => {

@@ -371,7 +371,7 @@ class Api(unittest.TestCase):
                           payload, "arch-1")
         run = self.client.get("/api/runs/s-demo0006").json()
         self.assertEqual((run["status"], run["gate"]["architecture"], run["gate"]["round"]),
-                         ("waiting_design", payload, 1))
+                         ("waiting_design", {**payload, "diagram": None}, 1))
         listed = {r["id"]: r for r in self.client.get("/api/runs").json()}
         self.assertEqual(listed["s-demo0006"]["status"], "waiting_design")
         self.assertEqual(self.client.post("/api/runs/s-demo0006/answer", json={"action": "decide"}).status_code, 422)
